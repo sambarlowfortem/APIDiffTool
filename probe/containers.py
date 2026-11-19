@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 
 import docker
@@ -28,32 +29,49 @@ SCENARIOS = {
 
 DEFAULT_IMAGES_CONFIG = "container_images.json"
 
+# Takeoff position written into sim.properties before every dronehunter start.
+_TAKEOFF_LAT = 40.347174
+_TAKEOFF_LON = -111.758197
+_TAKEOFF_ALT = 1350.0
 
-def _extract_container_config(container) -> dict:
-    """Extract the full runtime config from a container so it can be recreated with a different image.
+# Container path that the vehicle config dir is mounted at.
+_CONFIG_MOUNT_DEST = "/root/dronehunter-sim/config/loaded"
 
-    Captures environment variables (including takeoff-point coords), volumes, network mode,
-    capabilities, and everything else needed to produce an equivalent container.
+
+def _set_takeoff_position(container) -> None:
+    """Write the hardcoded takeoff coords into the container's sim.properties before it starts.
+
+    Finds the host-side config dir from the container's bind mounts and rewrites
+    origin.latitude / origin.longitude / origin.altitude_hae in sim.properties.
     """
-    attrs = container.attrs
-    config = attrs.get("Config", {})
-    host_config = attrs.get("HostConfig", {})
+    binds = container.attrs.get("HostConfig", {}).get("Binds") or []
+    config_dir = None
+    for bind in binds:
+        parts = bind.split(":")
+        if len(parts) >= 2 and parts[1] == _CONFIG_MOUNT_DEST:
+            config_dir = parts[0]
+            break
 
-    return {
-        "image": config.get("Image", ""),
-        "environment": config.get("Env") or [],
-        "command": config.get("Cmd"),
-        "entrypoint": config.get("Entrypoint"),
-        "network_mode": host_config.get("NetworkMode", "bridge"),
-        "binds": host_config.get("Binds") or [],
-        "privileged": host_config.get("Privileged", False),
-        "devices": host_config.get("Devices") or [],
-        "extra_hosts": host_config.get("ExtraHosts") or [],
-        "restart_policy": host_config.get("RestartPolicy") or {},
-        "port_bindings": host_config.get("PortBindings") or {},
-        "ipc_mode": host_config.get("IpcMode"),
-        "cap_add": host_config.get("CapAdd") or [],
-    }
+    if not config_dir:
+        print(f"  Warning: no config mount found for {container.name}, cannot set takeoff position")
+        return
+
+    props_path = os.path.join(config_dir, "sim.properties")
+    if not os.path.exists(props_path):
+        print(f"  Warning: {props_path} not found, cannot set takeoff position")
+        return
+
+    with open(props_path) as f:
+        content = f.read()
+
+    content = re.sub(r"^origin\.latitude=.*$", f"origin.latitude={_TAKEOFF_LAT}", content, flags=re.MULTILINE)
+    content = re.sub(r"^origin\.longitude=.*$", f"origin.longitude={_TAKEOFF_LON}", content, flags=re.MULTILINE)
+    content = re.sub(r"^origin\.altitude_hae=.*$", f"origin.altitude_hae={_TAKEOFF_ALT}", content, flags=re.MULTILINE)
+
+    with open(props_path, "w") as f:
+        f.write(content)
+
+    print(f"  Takeoff position set in {props_path}")
 
 
 class ContainerManager:
@@ -68,8 +86,6 @@ class ContainerManager:
             print(f"Warning: Docker not available ({e}). Container scenarios will be skipped.")
             self.client = None
         self._initial_states: dict[str, bool] = {}
-        self._initial_configs: dict[str, dict] = {}
-        self._reference_config: dict | None = None
         self._target_image: str | None = self._load_target_image(api_version, images_config_path)
 
     def _load_target_image(self, api_version: str | None, config_path: str) -> str | None:
@@ -89,51 +105,30 @@ class ContainerManager:
         if image:
             print(f"Container image for v{api_version}: {image}")
         else:
-            print(f"Note: no container image entry for v{api_version} in {config_path} — existing containers will be used as-is")
+            print(f"Note: no container image entry for v{api_version} in {config_path} — existing containers used as-is")
         return image
 
     def save_initial_state(self):
-        """Record which containers are running and save their full configs (including image)."""
+        """Record which containers are currently running."""
         if not self.client:
             return
         for name in CONTAINER_NAMES:
             try:
                 c = self.client.containers.get(name)
                 self._initial_states[name] = c.status == "running"
-                self._initial_configs[name] = _extract_container_config(c)
             except docker.errors.NotFound:
                 self._initial_states[name] = False
             except Exception as e:
                 print(f"Warning: could not check container {name}: {e}")
                 self._initial_states[name] = False
 
-        # Use the first available dronehunter config as the reference template for
-        # recreating containers with a different image.  This is what carries the
-        # takeoff-point env vars into the new container.
-        self._reference_config = None
-        for name in DRONEHUNTER_NAMES:
-            if name in self._initial_configs:
-                self._reference_config = self._initial_configs[name]
-                break
-
     def restore_initial_state(self):
-        """Restore containers to their state at save_initial_state() time, reverting image if changed."""
+        """Restore containers to their running/stopped state at save_initial_state() time."""
         if not self.client:
             return
         for name, was_running in self._initial_states.items():
             try:
                 c = self.client.containers.get(name)
-                original_cfg = self._initial_configs.get(name) or {}
-                original_image = original_cfg.get("image", "")
-                current_image = c.attrs.get("Config", {}).get("Image", "")
-
-                if original_image and current_image != original_image:
-                    print(f"  Restoring: recreating {name} with original image {original_image}")
-                    if c.status == "running":
-                        c.stop()
-                    c.remove()
-                    c = self._create_container(name, original_image, original_cfg)
-
                 currently_running = c.status == "running"
                 if was_running and not currently_running:
                     print(f"  Restoring: starting {name}")
@@ -165,6 +160,8 @@ class ContainerManager:
                 c = self.client.containers.get(name)
                 is_running = c.status == "running"
                 if should_run and not is_running:
+                    if name in DRONEHUNTER_NAMES:
+                        _set_takeoff_position(c)
                     print(f"  Starting {name}")
                     c.start()
                 elif not should_run and is_running:
@@ -175,25 +172,21 @@ class ContainerManager:
                     print(f"  {name}: already {state}")
             except docker.errors.NotFound:
                 if should_run:
-                    if name in DRONEHUNTER_NAMES and self._target_image and self._reference_config:
-                        print(f"  {name} not found — creating with version image")
-                        c = self._create_container(name, self._target_image, self._reference_config)
-                        c.start()
-                    else:
-                        print(f"  Warning: container {name} not found, cannot start")
+                    print(f"  Warning: container {name} not found, cannot start")
             except Exception as e:
                 print(f"  Warning: error managing {name}: {e}")
 
     def _ensure_dronehunter_image(self, name: str):
-        """Recreate the named dronehunter container if its image doesn't match the target.
+        """Recreate the named container with the target image if its current image doesn't match.
 
-        The replacement container gets its environment (including takeoff-point coords)
-        and all other runtime config copied from the original.
+        Infrastructure config (volumes, ports, network, entrypoint) is copied from the
+        existing container.  The new container is left stopped so apply_scenario can call
+        _set_takeoff_position before starting it.
         """
         try:
             c = self.client.containers.get(name)
         except docker.errors.NotFound:
-            return  # caller handles the not-found case
+            return
 
         current_image = c.attrs.get("Config", {}).get("Image", "")
         if current_image == self._target_image:
@@ -204,50 +197,43 @@ class ContainerManager:
         print(f"    required: {self._target_image}")
         print(f"  Recreating {name} with required image...")
 
-        # Prefer the saved initial config so we restore the original env/volumes exactly;
-        # fall back to reading the live container if not saved yet.
-        config = self._initial_configs.get(name) or _extract_container_config(c) or self._reference_config
-        if not config:
-            print(f"  Warning: no config available for {name}, skipping image switch")
-            return
+        host_cfg = c.attrs.get("HostConfig", {})
+        cfg = c.attrs.get("Config", {})
 
         if c.status == "running":
             c.stop()
         c.remove()
-        self._create_container(name, self._target_image, config)
 
-    def _create_container(self, name: str, image: str, config: dict):
-        """Create (but do not start) a container with the given image and copied config."""
-        kwargs: dict = {
-            "image": image,
-            "name": name,
-            "detach": True,
-            "environment": config.get("environment") or [],
-            "network_mode": config.get("network_mode", "bridge"),
-            "privileged": config.get("privileged", False),
-        }
-        if config.get("command"):
-            kwargs["command"] = config["command"]
-        if config.get("entrypoint"):
-            kwargs["entrypoint"] = config["entrypoint"]
-        if config.get("binds"):
-            kwargs["volumes"] = config["binds"]
-        if config.get("devices"):
-            kwargs["devices"] = config["devices"]
-        if config.get("extra_hosts"):
-            kwargs["extra_hosts"] = config["extra_hosts"]
-        if config.get("restart_policy"):
-            kwargs["restart_policy"] = config["restart_policy"]
-        if config.get("port_bindings"):
-            kwargs["ports"] = config["port_bindings"]
-        if config.get("ipc_mode"):
-            kwargs["ipc_mode"] = config["ipc_mode"]
-        if config.get("cap_add"):
-            kwargs["cap_add"] = config["cap_add"]
+        hunter_id = name.rsplit("-", 1)[-1]
+        original_env = {k: v for k, _, v in (e.partition("=") for e in (cfg.get("Env") or []))}
 
-        c = self.client.containers.create(**kwargs)
-        print(f"  Created {name} with image {image}")
-        return c
+        environment = [
+            f"DH_SIM_API_PORT={original_env.get('DH_SIM_API_PORT', '8090')}",
+            f"DH_SIM_WS_PORT={original_env.get('DH_SIM_WS_PORT', '8091')}",
+            f"ENABLE_DH_SIM_CAMERA={original_env.get('ENABLE_DH_SIM_CAMERA', 'true')}",
+            f"DRONEHUNTER_ID={hunter_id}",
+            f"SKYDOME_ADDRESS={original_env.get('SKYDOME_ADDRESS', '')}",
+            "MODE=",
+            "TARGET_SIM_ADDRESS=",
+            "TARGET_SIM_API_PORT=",
+            "TARGET_SIM_WS_PORT=",
+        ]
+
+        self.client.containers.create(
+            image=self._target_image,
+            name=name,
+            detach=True,
+            entrypoint=cfg.get("Entrypoint"),
+            environment=environment,
+            network=host_cfg.get("NetworkMode"),
+            privileged=host_cfg.get("Privileged", False),
+            security_opt=host_cfg.get("SecurityOpt") or [],
+            restart_policy=host_cfg.get("RestartPolicy") or {},
+            ports=host_cfg.get("PortBindings") or {},
+            volumes=host_cfg.get("Binds") or [],
+            shm_size=host_cfg.get("ShmSize", 67108864),
+        )
+        print(f"  Created {name} with image {self._target_image} (will start after takeoff position is set)")
 
     def wait_for_settle(
         self,

@@ -673,7 +673,7 @@ function runDiff() {
       // Fields where format differences are suppressed — type is validated but format is not.
       // Use for fields whose value varies across notifications/events (e.g. user IDs, emails, "0").
       const RESPONSE_FORMAT_SUPPRESSIONS = {
-        '/api/v2/system/notifications': ['data[].user', 'data.user'],
+        '/api/v2/system/notifications': ['data[].user', 'data.user', 'data[].detail'],
       };
       // Fields checked for presence (added/removed) only — type/format differences are ignored.
       const PRESENCE_ONLY_FIELDS = {

@@ -149,7 +149,7 @@ To add a new suppression: add an entry to the appropriate constant. No prober re
 
 | Path pattern | Suppressed fields | Reason |
 |---|---|---|
-| `/api/v2/system/notifications` | `data[].user`, `data.user` | `user` holds a user ID, the literal `"0"`, or an email address depending on which notification is last in the array — format varies run-to-run, type (string) is what matters |
+| `/api/v2/system/notifications` | `data[].user`, `data.user`, `data[].detail` | `user` holds a user ID, the literal `"0"`, or an email address depending on which notification is last in the array; `detail` is always a string but its format varies run-to-run — type is what matters |
 
 
 ## Format detectors
