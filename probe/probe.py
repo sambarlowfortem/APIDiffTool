@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from probe.auth import AuthManager, AuthError
 from probe.baseline import record_not_found_baseline, matches_not_found
-from probe.containers import ContainerManager, SCENARIOS
+from probe.containers import ContainerManager, SCENARIOS, ProbeAbortError
 from probe.http_client import HttpClient
 from probe.matrix import run_probe_matrix
 from probe.ablation import run_ablation
@@ -244,6 +244,9 @@ def main():
                 all_endpoint_results.extend(results)
                 param_resolver.cleanup_created_resources()
 
+    except ProbeAbortError as e:
+        print(f"\nABORTED: {e}")
+        sys.exit(1)
     finally:
         if not args.skip_containers and containers.client and container_scenarios:
             print("\nRestoring container state...")

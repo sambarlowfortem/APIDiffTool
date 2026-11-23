@@ -7,6 +7,11 @@ import time
 
 import docker
 import docker.errors
+import httpx
+
+
+class ProbeAbortError(Exception):
+    """Raised when a scenario failure makes the entire run useless."""
 
 
 CONTAINER_NAMES = ["dronehangar", "dronehunter-1", "dronehunter-2", "dronehunter-3"]
@@ -242,8 +247,13 @@ class ContainerManager:
         api_client,
         base_url: str,
         settle_wait: int = 20,
-    ):
-        """Poll the API until it reflects the expected container counts."""
+    ) -> None:
+        """Poll the API until it reflects the expected container counts.
+
+        When dronehunters are expected but absent after settle_wait, sends a SkyDome
+        restart command and waits 2 minutes before re-checking. Raises ProbeAbortError
+        if hunters are still absent after the restart.
+        """
         deadline = time.time() + settle_wait
         while time.time() < deadline:
             hangar_ok = _check_count(api_client, base_url, "/api/v2/dronehunters/hangars", expected_hangar)
@@ -254,7 +264,42 @@ class ContainerManager:
                 print("  Ready.")
                 return
             time.sleep(2)
-        print(f"  Warning: service did not settle within {settle_wait}s, continuing anyway.")
+
+        if expected_hunters > 0 and not _check_count(api_client, base_url, "/api/v2/dronehunters", expected_hunters):
+            print(f"  Dronehunter not visible after {settle_wait}s. Sending restart command to SkyDome...")
+            _restart_skydome(api_client, base_url)
+            print("  Waiting 2 minutes for SkyDome to restart...")
+            time.sleep(120)
+            try:
+                api_client._auth.login()
+            except Exception as e:
+                print(f"  Warning: re-login after restart failed: {e}")
+            if not _check_count(api_client, base_url, "/api/v2/dronehunters", expected_hunters):
+                raise ProbeAbortError(
+                    "Dronehunter still not visible after SkyDome restart. "
+                    "Results without a dronehunter are not useful — aborting run."
+                )
+            print("  Dronehunter appeared after restart. Continuing...")
+            print("  Waiting 30s for background services to finish populating...")
+            time.sleep(30)
+            print("  Ready.")
+            return
+
+        print(f"  Warning: service did not fully settle within {settle_wait}s, continuing anyway.")
+
+
+def _restart_skydome(api_client, base_url: str) -> None:
+    """POST the restart endpoint. Uses a raw httpx call so it never enters the probe trace."""
+    url = base_url.rstrip("/") + "/api/v2/service/restart"
+    try:
+        token = api_client._auth.get_token()
+        r = httpx.post(url, headers={"Authorization": f"Bearer {token}"}, verify=False, timeout=30)
+        if r.status_code == 200:
+            print("  Restart command accepted.")
+        else:
+            print(f"  Warning: restart returned HTTP {r.status_code}")
+    except Exception as e:
+        print(f"  Warning: restart request failed: {e}")
 
 
 def _check_count(client, base_url: str, path: str, expected: int) -> bool:
