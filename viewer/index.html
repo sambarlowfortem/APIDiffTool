@@ -182,6 +182,41 @@ textarea.text-input{resize:vertical;min-height:70px}
 .scenario-only-note{font-size:.72rem;color:var(--yellow);margin-left:6px}
 
 .ep-search{width:100%;padding:6px 8px;background:var(--surface3);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:.78rem;margin-bottom:6px;outline:none}
+
+/* Pseudo-JSON diff panels */
+.pj-panels{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px}
+@media(max-width:620px){.pj-panels{grid-template-columns:1fr}}
+.pj-panel{background:var(--surface2);border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.pj-panel-header{padding:6px 12px;font-size:.7rem;font-weight:600;text-transform:uppercase;letter-spacing:.07em}
+.pj-panel-a .pj-panel-header{background:rgba(59,130,246,.15);color:#93c5fd}
+.pj-panel-b .pj-panel-header{background:rgba(168,85,247,.15);color:#c4b5fd}
+.pj-block{font-family:monospace;font-size:.78rem;padding:10px 12px;overflow-x:auto;line-height:1.6;background:transparent}
+.pj-line{white-space:pre;display:block}
+.pj-key{color:#93c5fd}
+.pj-type{color:var(--text2);font-style:italic}
+.ann-added{background:rgba(34,197,94,.18);color:#22c55e}
+.ann-removed{background:rgba(239,68,68,.18);color:#ef4444}
+.ann-breaking{background:rgba(239,68,68,.22);color:#ef4444}
+.ann-type{background:rgba(249,115,22,.18);color:#f97316}
+.ann-format{background:rgba(59,130,246,.18);color:#93c5fd}
+.ann-num{font-size:.65rem;vertical-align:super;margin-left:3px;opacity:.85}
+.pj-legend{margin-top:10px}
+.pj-legend-title{font-size:.7rem;text-transform:uppercase;letter-spacing:.07em;color:var(--text3);margin-bottom:6px;font-weight:600}
+.pj-legend-list{list-style:none;display:flex;flex-direction:column;gap:4px;padding:0}
+.pj-legend-item{font-size:.8rem;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.pj-legend-num{font-family:monospace;font-size:.75rem;font-weight:700;padding:1px 5px;border-radius:3px}
+.pj-legend-path{font-family:monospace;color:var(--text2);font-size:.78rem}
+.pj-legend-desc{color:var(--text3)}
+.pj-legend-verdict{font-size:.68rem;font-weight:700;padding:1px 6px;border-radius:4px;white-space:nowrap}
+.pj-status{font-family:monospace;font-size:.75rem;font-weight:700;padding:1px 7px;border-radius:4px;margin-left:6px;vertical-align:middle}
+.status-2xx{background:rgba(34,197,94,.2);color:#22c55e}
+.status-3xx{background:rgba(59,130,246,.2);color:#93c5fd}
+.status-4xx{background:rgba(249,115,22,.2);color:#f97316}
+.status-5xx{background:rgba(239,68,68,.2);color:#ef4444}
+.other-changes-toggle{background:none;border:none;color:var(--text3);font-size:.75rem;cursor:pointer;padding:6px 0;text-align:left;text-decoration:underline;margin-top:8px;display:block}
+.other-changes-toggle:hover{color:var(--text2)}
+.other-changes-body{display:none}
+.other-changes-body.open{display:block}
 </style>
 </head>
 <body>
@@ -854,6 +889,161 @@ function verdictLabel(v, isBreaking) {
   return { added:'ADDED', removed:'REMOVED', changed:'CHANGED', unchanged:'UNCHANGED' }[v] || v.toUpperCase();
 }
 
+// ── Pseudo-JSON diff helpers ───────────────────────────────────────────────
+function unflattenSchema(schemaMap) {
+  const root = { _type: 'object', fields: {} };
+  for (const [dotPath, info] of Object.entries(schemaMap || {})) {
+    const segments = dotPath.split('.');
+    let cur = root;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const isLast = i === segments.length - 1;
+      const isArr = seg.endsWith('[]');
+      const name = isArr ? seg.slice(0, -2) : seg;
+      if (!cur.fields) cur.fields = {};
+      if (isLast) {
+        if (isArr) {
+          if (!cur.fields[name] || cur.fields[name]._type !== 'array') cur.fields[name] = { _type: 'array', items: { _type: 'unknown' } };
+        } else {
+          cur.fields[name] = { _type: 'leaf', ...info };
+        }
+      } else {
+        if (isArr) {
+          if (!cur.fields[name] || cur.fields[name]._type !== 'array') cur.fields[name] = { _type: 'array', items: { _type: 'object', fields: {} } };
+          if (!cur.fields[name].items || cur.fields[name].items._type !== 'object') cur.fields[name].items = { _type: 'object', fields: {} };
+          cur = cur.fields[name].items;
+        } else {
+          if (!cur.fields[name] || cur.fields[name]._type !== 'object') cur.fields[name] = { _type: 'object', fields: {} };
+          cur = cur.fields[name];
+        }
+      }
+    }
+  }
+  return root;
+}
+
+function buildAnnotations(schemaChanges) {
+  const ann = {};
+  let n = 0;
+  for (const c of schemaChanges) {
+    let path = null, type = null;
+    if (c.category === 'response_field') {
+      const m = c.label.match(/^Response field (added|removed): (.+)$/);
+      if (m) { path = m[2]; type = m[1]; }
+    } else if (c.category === 'type_change') {
+      const m = c.label.match(/^Response field type: (.+)$/);
+      if (m) { path = m[1]; type = 'type_change'; }
+    } else if (c.category === 'format_change') {
+      const m = c.label.match(/^Response field format: (.+)$/);
+      if (m) { path = m[1]; type = 'format_change'; }
+    }
+    if (path && !ann[path]) ann[path] = { num: ++n, changeType: type, label: c.label, valA: c.valA, valB: c.valB, breaking: c.breaking };
+  }
+  return ann;
+}
+
+function annClass(ann) {
+  if (ann.breaking) return 'ann-breaking';
+  return { added: 'ann-added', removed: 'ann-removed', type_change: 'ann-type', format_change: 'ann-format' }[ann.changeType] || 'ann-type';
+}
+
+function shouldHighlight(ann, side) {
+  if (side === 'a') return ann.changeType !== 'added';
+  return ann.changeType !== 'removed';
+}
+
+function buildPseudoJSONLines(schemaMap, annotations) {
+  const lines = [];
+  const tree = unflattenSchema(schemaMap || {});
+
+  function walk(node, pathPrefix, indent) {
+    if (!node || node._type !== 'object' || !node.fields) return;
+    const names = Object.keys(node.fields);
+    names.forEach((name, i) => {
+      const child = node.fields[name];
+      const isLast = i === names.length - 1;
+      const childPath = pathPrefix ? `${pathPrefix}.${name}` : name;
+      let ann = annotations[childPath];
+      if (!ann && child._type === 'array') ann = annotations[`${childPath}[]`];
+      emitField(name, child, childPath, indent, isLast, ann);
+    });
+  }
+
+  function emitField(name, node, path, indent, isLast, ann) {
+    const comma = isLast ? '' : ',';
+    if (node._type === 'leaf') {
+      const t = node.type || 'unknown';
+      const f = (node.format && node.format !== 'unknown') ? ':' + node.format : '';
+      lines.push({ indent, key: name, value: `<span class="pj-type">&lt;${esc(t + f)}&gt;</span>${comma}`, ann });
+    } else if (node._type === 'array') {
+      const items = node.items;
+      if (!items || items._type !== 'object' || !items.fields || !Object.keys(items.fields).length) {
+        const t = (items && items.type) || 'unknown';
+        const f = (items && items.format && items.format !== 'unknown') ? ':' + items.format : '';
+        lines.push({ indent, key: name, value: `[<span class="pj-type">&lt;${esc(t + f)}&gt;</span>]${comma}`, ann });
+      } else {
+        lines.push({ indent, key: name, value: '[{', ann });
+        walk(items, path + '[]', indent + 1);
+        lines.push({ indent, noKey: true, value: `}]${comma}` });
+      }
+    } else if (node._type === 'object') {
+      if (!node.fields || !Object.keys(node.fields).length) {
+        lines.push({ indent, key: name, value: `{}${comma}`, ann });
+      } else {
+        lines.push({ indent, key: name, value: '{', ann });
+        walk(node, path, indent + 1);
+        lines.push({ indent, noKey: true, value: `}${comma}` });
+      }
+    } else {
+      const t = node.type || 'unknown';
+      lines.push({ indent, key: name, value: `<span class="pj-type">&lt;${esc(t)}&gt;</span>${comma}`, ann });
+    }
+  }
+
+  lines.push({ indent: 0, noKey: true, value: '{' });
+  walk(tree, '', 1);
+  lines.push({ indent: 0, noKey: true, value: '}' });
+  return lines;
+}
+
+function renderPseudoLines(lines, side) {
+  return lines.map(line => {
+    let content = ' '.repeat(line.indent * 2);
+    if (!line.noKey) content += `<span class="pj-key">"${esc(line.key)}"</span>: `;
+    content += line.value;
+    const ann = line.ann;
+    if (ann && shouldHighlight(ann, side)) {
+      const cls = annClass(ann);
+      return `<span class="pj-line ${cls}">${content}<sup class="ann-num">[${ann.num}]</sup></span>`;
+    }
+    return `<span class="pj-line">${content}</span>`;
+  }).join('\n');
+}
+
+function renderLegend(annotations) {
+  const items = Object.entries(annotations).sort((a, b) => a[1].num - b[1].num);
+  if (!items.length) return '';
+  let html = `<div class="pj-legend"><div class="pj-legend-title">Changes</div><ol class="pj-legend-list">`;
+  for (const [path, ann] of items) {
+    const cls = annClass(ann);
+    let desc = '';
+    if (ann.changeType === 'added') desc = 'field added';
+    else if (ann.changeType === 'removed') desc = 'field removed';
+    else if (ann.changeType === 'type_change') desc = `type: ${ann.valA || '—'} → ${ann.valB || '—'}`;
+    else if (ann.changeType === 'format_change') desc = `format: ${ann.valA || '—'} → ${ann.valB || '—'}`;
+    const verdictText = ann.breaking ? '⚡ BREAKING' : ann.changeType === 'added' ? 'ADDED' : ann.changeType === 'removed' ? 'REMOVED' : 'CHANGED';
+    const verdictColor = (ann.breaking || ann.changeType === 'removed') ? '#ef4444' : ann.changeType === 'added' ? '#22c55e' : '#f59e0b';
+    html += `<li class="pj-legend-item">
+      <span class="pj-legend-num ${cls}">[${ann.num}]</span>
+      <span class="pj-legend-path">${esc(path)}</span>
+      <span class="pj-legend-desc">— ${esc(desc)}</span>
+      <span class="pj-legend-verdict" style="color:${verdictColor}">${verdictText}</span>
+    </li>`;
+  }
+  html += '</ol></div>';
+  return html;
+}
+
 function renderRow(r) {
   const badges = [
     `<span class="scenario-badge">${esc(r.scenario)}</span>`,
@@ -879,6 +1069,13 @@ function renderRow(r) {
   </div>`;
 }
 
+function statusBadge(ep) {
+  const code = ep && ep.outcomes && ep.outcomes.baseline ? ep.outcomes.baseline.status : null;
+  if (!code) return '';
+  const cls = code >= 500 ? 'status-5xx' : code >= 400 ? 'status-4xx' : code >= 300 ? 'status-3xx' : 'status-2xx';
+  return `<span class="pj-status ${cls}">${code}</span>`;
+}
+
 function renderDetail(r) {
   if (!r.changes.length && !r.assumedNote) {
     return '<p style="color:var(--text3);font-size:.82rem;padding-top:4px">No differences detected in this scenario.</p>';
@@ -890,53 +1087,84 @@ function renderDetail(r) {
     html += `<div class="assumed-note">ℹ <strong>Assumed not-found:</strong> ${esc(r.assumedNote)}</div>`;
   }
 
-  // Group changes by category
-  const catChanges = {};
-  for (const c of r.changes) {
-    if (!catChanges[c.category]) catChanges[c.category] = [];
-    catChanges[c.category].push(c);
-  }
+  // Split response-schema changes (get the JSON panel treatment) from everything else
+  const schemaChanges = r.changes.filter(c =>
+    (c.category === 'response_field' || c.category === 'type_change' || c.category === 'format_change')
+    && c.label && c.label.startsWith('Response field')
+  );
+  const otherChanges = r.changes.filter(c => !schemaChanges.includes(c));
 
-  const catOrder = ['added','removed','outcome_change','required_change','type_change','format_change','response_field','deprecation','registry_flags'];
-  const catTitles = {
-    added:'Endpoint', removed:'Endpoint', outcome_change:'Outcome Changes',
-    required_change:'Request Field Changes', type_change:'Type Changes',
-    format_change:'Format Changes', response_field:'Response Field Changes',
-    deprecation:'Deprecation', registry_flags:'Registry Flags'
-  };
-
-  for (const cat of [...catOrder, ...Object.keys(catChanges).filter(k => !catOrder.includes(k))]) {
-    const chgs = catChanges[cat];
-    if (!chgs) continue;
+  // ── Pseudo-JSON panels for response schema changes ─────────────────────
+  if (schemaChanges.length > 0 && r.epA && r.epB) {
+    const annotations = buildAnnotations(schemaChanges);
+    const linesA = buildPseudoJSONLines(r.epA.response_schema, annotations);
+    const linesB = buildPseudoJSONLines(r.epB.response_schema, annotations);
+    const vA = S.runA ? esc(S.runA.version) : 'A';
+    const vB = S.runB ? esc(S.runB.version) : 'B';
 
     html += `<div class="detail-section">
-      <div class="detail-section-title">${esc(catTitles[cat] || cat)}</div>
-      <table class="diff-table">
-        <thead><tr><th>Change</th><th class="cell-a">A</th><th class="cell-b">B</th><th>Verdict</th></tr></thead>
-        <tbody>`;
+      <div class="detail-section-title">Response Schema</div>
+      <div class="pj-panels">
+        <div class="pj-panel pj-panel-a">
+          <div class="pj-panel-header">A — ${vA}${statusBadge(r.epA)}</div>
+          <div class="pj-block">${renderPseudoLines(linesA, 'a')}</div>
+        </div>
+        <div class="pj-panel pj-panel-b">
+          <div class="pj-panel-header">B — ${vB}${statusBadge(r.epB)}</div>
+          <div class="pj-block">${renderPseudoLines(linesB, 'b')}</div>
+        </div>
+      </div>
+      ${renderLegend(annotations)}
+    </div>`;
+  }
 
-    for (const c of chgs) {
-      let rowClass = '';
-      if (c.category === 'added') rowClass = 'row-added';
-      else if (c.category === 'removed') rowClass = 'row-removed';
-      else if (c.breaking) rowClass = 'row-breaking';
-      else if (c.valA !== undefined || c.valB !== undefined) rowClass = 'row-changed';
+  // ── Table rendering for all other change categories ────────────────────
+  if (otherChanges.length > 0) {
+    const catChanges = {};
+    for (const c of otherChanges) {
+      if (!catChanges[c.category]) catChanges[c.category] = [];
+      catChanges[c.category].push(c);
+    }
+    const catOrder = ['added','removed','outcome_change','required_change','type_change','format_change','deprecation','registry_flags'];
+    const catTitles = {
+      added:'Endpoint', removed:'Endpoint', outcome_change:'Outcome Changes',
+      required_change:'Request Field Changes', type_change:'Type Changes',
+      format_change:'Format Changes', deprecation:'Deprecation', registry_flags:'Registry Flags'
+    };
 
-      const vA = c.valA !== undefined ? esc(c.valA) : '<span class="val-none">—</span>';
-      const vB = c.valB !== undefined ? esc(c.valB) : '<span class="val-none">—</span>';
-      const verdict = c.breaking ? '⚡ BREAKING' : (c.category === 'added' ? 'ADDED' : c.category === 'removed' ? 'REMOVED' : c.valA !== undefined ? 'CHANGED' : '');
-      const vcolor = c.breaking ? 'color:var(--red)' : c.category === 'added' ? 'color:var(--green)' : c.category === 'removed' ? 'color:var(--red)' : 'color:var(--yellow)';
-      const note = c.note ? `<br><span style="color:var(--yellow);font-size:.7rem">${esc(c.note)}</span>` : '';
-
-      html += `<tr class="${rowClass}">
-        <td>${esc(c.label)}${note}</td>
-        <td>${vA}</td>
-        <td>${vB}</td>
-        <td class="cell-verdict" style="${vcolor}">${verdict}</td>
-      </tr>`;
+    let tableHtml = '';
+    for (const cat of [...catOrder, ...Object.keys(catChanges).filter(k => !catOrder.includes(k))]) {
+      const chgs = catChanges[cat];
+      if (!chgs) continue;
+      tableHtml += `<div class="detail-section">
+        <div class="detail-section-title">${esc(catTitles[cat] || cat)}</div>
+        <table class="diff-table">
+          <thead><tr><th>Change</th><th class="cell-a">A</th><th class="cell-b">B</th><th>Verdict</th></tr></thead>
+          <tbody>`;
+      for (const c of chgs) {
+        let rowClass = '';
+        if (c.category === 'added') rowClass = 'row-added';
+        else if (c.category === 'removed') rowClass = 'row-removed';
+        else if (c.breaking) rowClass = 'row-breaking';
+        else if (c.valA !== undefined || c.valB !== undefined) rowClass = 'row-changed';
+        const vA = c.valA !== undefined ? esc(c.valA) : '<span class="val-none">—</span>';
+        const vB = c.valB !== undefined ? esc(c.valB) : '<span class="val-none">—</span>';
+        const verdict = c.breaking ? '⚡ BREAKING' : (c.category === 'added' ? 'ADDED' : c.category === 'removed' ? 'REMOVED' : c.valA !== undefined ? 'CHANGED' : '');
+        const vcolor = c.breaking ? 'color:var(--red)' : c.category === 'added' ? 'color:var(--green)' : c.category === 'removed' ? 'color:var(--red)' : 'color:var(--yellow)';
+        const note = c.note ? `<br><span style="color:var(--yellow);font-size:.7rem">${esc(c.note)}</span>` : '';
+        tableHtml += `<tr class="${rowClass}"><td>${esc(c.label)}${note}</td><td>${vA}</td><td>${vB}</td><td class="cell-verdict" style="${vcolor}">${verdict}</td></tr>`;
+      }
+      tableHtml += '</tbody></table></div>';
     }
 
-    html += '</tbody></table></div>';
+    if (schemaChanges.length > 0 && tableHtml) {
+      // Collapsible when alongside JSON panels to avoid visual overload
+      const uid = Math.random().toString(36).slice(2, 8);
+      html += `<button class="other-changes-toggle" onclick="var b=document.getElementById('oc-${uid}');b.classList.toggle('open');this.textContent=b.classList.contains('open')?'▾ Other changes':'▸ Other changes'">▸ Other changes</button>
+        <div id="oc-${uid}" class="other-changes-body">${tableHtml}</div>`;
+    } else {
+      html += tableHtml;
+    }
   }
 
   return html;
@@ -1058,15 +1286,34 @@ function buildExportHTML(cfg, data) {
     const catTitles = {
       added:'Endpoint', removed:'Endpoint', outcome_change:'Outcome Changes',
       required_change:'Request Field Changes', type_change:'Type Changes',
-      format_change:'Format Changes', response_field:'Response Field Changes',
-      deprecation:'Deprecation', registry_flags:'Registry Flags'
+      format_change:'Format Changes', deprecation:'Deprecation', registry_flags:'Registry Flags'
     };
+    const schemaChgs = r.changes.filter(c =>
+      (c.category === 'response_field' || c.category === 'type_change' || c.category === 'format_change')
+      && c.label && c.label.startsWith('Response field')
+    );
+    const otherChgs = r.changes.filter(c => !schemaChgs.includes(c));
+
+    let content = '';
+
+    if (schemaChgs.length > 0 && r.epA && r.epB) {
+      const annotations = buildAnnotations(schemaChgs);
+      const linesA = buildPseudoJSONLines(r.epA.response_schema, annotations);
+      const linesB = buildPseudoJSONLines(r.epB.response_schema, annotations);
+      content += `<h4>Response Schema</h4>
+        <div class="pj-panels">
+          <div class="pj-panel pj-panel-a"><div class="pj-panel-header">A — ${esc(snapA ? snapA.version : '?')}${statusBadge(r.epA)}</div><div class="pj-block">${renderPseudoLines(linesA, 'a')}</div></div>
+          <div class="pj-panel pj-panel-b"><div class="pj-panel-header">B — ${esc(snapB ? snapB.version : '?')}${statusBadge(r.epB)}</div><div class="pj-block">${renderPseudoLines(linesB, 'b')}</div></div>
+        </div>
+        ${renderLegend(annotations)}`;
+    }
+
     const catChanges = {};
-    for (const c of r.changes) {
+    for (const c of otherChgs) {
       if (!catChanges[c.category]) catChanges[c.category] = [];
       catChanges[c.category].push(c);
     }
-    const sections = Object.entries(catChanges).map(([cat, chgs]) => `
+    content += Object.entries(catChanges).map(([cat, chgs]) => `
       <h4>${esc(catTitles[cat]||cat)}</h4>
       <table>
         <thead><tr><th>Change</th><th>A</th><th>B</th><th>Verdict</th></tr></thead>
@@ -1077,10 +1324,11 @@ function buildExportHTML(cfg, data) {
           <td class="${c.breaking?'verdict-breaking':c.category==='added'?'verdict-added':c.category==='removed'?'verdict-removed':'verdict-changed'}">${c.breaking?'BREAKING':c.category==='added'?'ADDED':c.category==='removed'?'REMOVED':'CHANGED'}</td>
         </tr>`).join('')}</tbody>
       </table>`).join('');
+
     return `<div class="endpoint">
       <h3><span class="method-badge">${esc(r.method)}</span> ${esc(r.path)} <span class="scenario">[${esc(r.scenario)}]</span>${r.isBreaking?' <span class="breaking-badge">BREAKING</span>':''}</h3>
       ${r.isAssumed && r.assumedNote ? `<p class="assumed-note">ℹ ${esc(r.assumedNote)}</p>` : ''}
-      ${sections}
+      ${content}
     </div>`;
   }).join('');
 
@@ -1114,6 +1362,35 @@ tr.breaking td:first-child::before{content:'⚡ '}
 .note{color:#d97706;font-family:sans-serif;font-size:.72rem}
 .endpoint{border:1px solid #e2e8f0;border-radius:8px;padding:14px;margin-bottom:16px}
 .footer{margin-top:32px;padding-top:16px;border-top:1px solid #e2e8f0;font-size:.75rem;color:#94a3b8}
+.pj-panels{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}
+@media(max-width:600px){.pj-panels{grid-template-columns:1fr}}
+.pj-panel{border:1px solid #e2e8f0;border-radius:6px;overflow:hidden}
+.pj-panel-header{padding:5px 10px;font-size:.72rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+.pj-panel-a .pj-panel-header{background:#eff6ff;color:#1d4ed8}
+.pj-panel-b .pj-panel-header{background:#faf5ff;color:#7e22ce}
+.pj-block{font-family:monospace;font-size:.8rem;padding:10px;overflow-x:auto;line-height:1.5;background:#f8fafc}
+.pj-line{white-space:pre;display:block}
+.pj-key{color:#3730a3}
+.pj-type{color:#64748b;font-style:italic}
+.ann-added{background:#dcfce7;color:#15803d}
+.ann-removed{background:#fee2e2;color:#dc2626}
+.ann-breaking{background:#fee2e2;color:#dc2626}
+.ann-type{background:#ffedd5;color:#c2410c}
+.ann-format{background:#dbeafe;color:#1d4ed8}
+.ann-num{font-size:.65rem;vertical-align:super;margin-left:3px;opacity:.8}
+.pj-legend{margin-top:10px}
+.pj-legend-title{font-size:.72rem;text-transform:uppercase;letter-spacing:.06em;color:#94a3b8;margin-bottom:6px;font-weight:600}
+.pj-legend-list{list-style:none;display:flex;flex-direction:column;gap:4px;padding:0}
+.pj-legend-item{font-size:.8rem;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.pj-legend-num{font-family:monospace;font-size:.75rem;font-weight:700;padding:1px 5px;border-radius:3px}
+.pj-legend-path{font-family:monospace;color:#64748b;font-size:.78rem}
+.pj-legend-desc{color:#475569}
+.pj-legend-verdict{font-size:.68rem;font-weight:700;padding:1px 6px;border-radius:4px;white-space:nowrap}
+.pj-status{font-family:monospace;font-size:.75rem;font-weight:700;padding:1px 7px;border-radius:4px;margin-left:6px}
+.status-2xx{background:#dcfce7;color:#15803d}
+.status-3xx{background:#dbeafe;color:#1d4ed8}
+.status-4xx{background:#ffedd5;color:#c2410c}
+.status-5xx{background:#fee2e2;color:#dc2626}
 </style>
 </head>
 <body>
