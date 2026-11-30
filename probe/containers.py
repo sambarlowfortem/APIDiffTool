@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import time
 
 import docker
@@ -34,49 +33,9 @@ SCENARIOS = {
 
 DEFAULT_IMAGES_CONFIG = "container_images.json"
 
-# Takeoff position written into sim.properties before every dronehunter start.
 _TAKEOFF_LAT = 40.347174
 _TAKEOFF_LON = -111.758197
 _TAKEOFF_ALT = 1350.0
-
-# Container path that the vehicle config dir is mounted at.
-_CONFIG_MOUNT_DEST = "/root/dronehunter-sim/config/loaded"
-
-
-def _set_takeoff_position(container) -> None:
-    """Write the hardcoded takeoff coords into the container's sim.properties before it starts.
-
-    Finds the host-side config dir from the container's bind mounts and rewrites
-    origin.latitude / origin.longitude / origin.altitude_hae in sim.properties.
-    """
-    binds = container.attrs.get("HostConfig", {}).get("Binds") or []
-    config_dir = None
-    for bind in binds:
-        parts = bind.split(":")
-        if len(parts) >= 2 and parts[1] == _CONFIG_MOUNT_DEST:
-            config_dir = parts[0]
-            break
-
-    if not config_dir:
-        print(f"  Warning: no config mount found for {container.name}, cannot set takeoff position")
-        return
-
-    props_path = os.path.join(config_dir, "sim.properties")
-    if not os.path.exists(props_path):
-        print(f"  Warning: {props_path} not found, cannot set takeoff position")
-        return
-
-    with open(props_path) as f:
-        content = f.read()
-
-    content = re.sub(r"^origin\.latitude=.*$", f"origin.latitude={_TAKEOFF_LAT}", content, flags=re.MULTILINE)
-    content = re.sub(r"^origin\.longitude=.*$", f"origin.longitude={_TAKEOFF_LON}", content, flags=re.MULTILINE)
-    content = re.sub(r"^origin\.altitude_hae=.*$", f"origin.altitude_hae={_TAKEOFF_ALT}", content, flags=re.MULTILINE)
-
-    with open(props_path, "w") as f:
-        f.write(content)
-
-    print(f"  Takeoff position set in {props_path}")
 
 
 class ContainerManager:
@@ -165,10 +124,10 @@ class ContainerManager:
                 c = self.client.containers.get(name)
                 is_running = c.status == "running"
                 if should_run and not is_running:
-                    if name in DRONEHUNTER_NAMES:
-                        _set_takeoff_position(c)
                     print(f"  Starting {name}")
                     c.start()
+                    if name in DRONEHUNTER_NAMES:
+                        self._send_dronehunter_settings(c)
                 elif not should_run and is_running:
                     print(f"  Stopping {name}")
                     c.stop()
@@ -185,8 +144,8 @@ class ContainerManager:
         """Recreate the named container with the target image if its current image doesn't match.
 
         Infrastructure config (volumes, ports, network, entrypoint) is copied from the
-        existing container.  The new container is left stopped so apply_scenario can call
-        _set_takeoff_position before starting it.
+        existing container.  The new container is left stopped so apply_scenario can start
+        it and send the settings API call.
         """
         try:
             c = self.client.containers.get(name)
@@ -238,7 +197,57 @@ class ContainerManager:
             volumes=host_cfg.get("Binds") or [],
             shm_size=host_cfg.get("ShmSize", 67108864),
         )
-        print(f"  Created {name} with image {self._target_image} (will start after takeoff position is set)")
+        print(f"  Created {name} with image {self._target_image}")
+
+    def _send_dronehunter_settings(self, container) -> None:
+        """POST settings then reboot to the dronehunter sim API on every start.
+
+        Retries the settings call until 200 / success:true, then fires the reboot.
+        The settle wait happens in wait_for_settle as normal.
+        """
+        name = container.name
+        env = {k: v for k, _, v in (e.partition("=") for e in (container.attrs.get("Config", {}).get("Env") or []))}
+        api_port = int(env.get("DH_SIM_API_PORT", "8090"))
+        settings_url = f"http://localhost:{api_port}/api/v1/sim/settings"
+        reboot_url = f"http://localhost:{api_port}/api/v1/sim/reboot"
+
+        payload = {
+            "airframe": "F700",
+            "lock_onto_ground_track": True,
+            "simulate_explosion": True,
+            "skydome_address": "172.16.0.250",
+            "start_position": {"lat": _TAKEOFF_LAT, "lon": _TAKEOFF_LON, "alt": _TAKEOFF_ALT},
+            "target_sim_address": "0.0.0.0",
+            "target_sim_api_port": 8084,
+            "target_sim_ws_port": 8085,
+        }
+
+        print(f"  Sending settings to {name} sim:")
+        print(f"    URL:  POST {settings_url}")
+        print(f"    Body: {json.dumps(payload, indent=6)}")
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                r = httpx.post(settings_url, json=payload, timeout=10)
+                print(f"  Settings attempt {attempt}: HTTP {r.status_code}  body={r.text!r}")
+                if r.status_code == 200:
+                    data = r.json()
+                    if data.get("success"):
+                        print(f"  Settings accepted by {name} sim.")
+                        break
+                    print(f"  success!=true, retrying...")
+            except Exception as e:
+                print(f"  Settings attempt {attempt}: {e}, retrying...")
+            time.sleep(2)
+
+        print(f"  Sending reboot to {name} sim:")
+        print(f"    URL:  POST {reboot_url}")
+        try:
+            r = httpx.post(reboot_url, timeout=10)
+            print(f"  Reboot response: HTTP {r.status_code}  body={r.text!r}")
+        except Exception as e:
+            print(f"  Warning: reboot request to {name} failed: {e}")
 
     def wait_for_settle(
         self,
@@ -248,24 +257,24 @@ class ContainerManager:
         base_url: str,
         settle_wait: int = 20,
     ) -> None:
-        """Poll the API until it reflects the expected container counts.
+        """Wait settle_wait seconds, then check the API once.
 
-        When dronehunters are expected but absent after settle_wait, sends a SkyDome
-        restart command and waits 2 minutes before re-checking. Raises ProbeAbortError
-        if hunters are still absent after the restart.
+        If dronehunters are visible, wait 30s for background services and return.
+        If expected but missing, send a SkyDome restart and wait 2 full minutes before
+        re-checking. Raises ProbeAbortError if hunters are still absent after the restart.
         """
-        deadline = time.time() + settle_wait
-        while time.time() < deadline:
-            hangar_ok = _check_count(api_client, base_url, "/api/v2/dronehunters/hangars", expected_hangar)
-            hunter_ok = _check_count(api_client, base_url, "/api/v2/dronehunters", expected_hunters)
-            if hangar_ok and hunter_ok:
-                print("  Service settled. Waiting 30s for background services to finish populating...")
-                time.sleep(30)
-                print("  Ready.")
-                return
-            time.sleep(2)
+        print(f"  Waiting {settle_wait}s for containers to settle...")
+        time.sleep(settle_wait)
 
-        if expected_hunters > 0 and not _check_count(api_client, base_url, "/api/v2/dronehunters", expected_hunters):
+        hunter_ok = _check_count(api_client, base_url, "/api/v2/dronehunters", expected_hunters)
+
+        if hunter_ok:
+            print("  Dronehunter visible. Waiting 30s for background services to finish populating...")
+            time.sleep(30)
+            print("  Ready.")
+            return
+
+        if expected_hunters > 0:
             print(f"  Dronehunter not visible after {settle_wait}s. Sending restart command to SkyDome...")
             _restart_skydome(api_client, base_url)
             print("  Waiting 2 minutes for SkyDome to restart...")
@@ -279,13 +288,12 @@ class ContainerManager:
                     "Dronehunter still not visible after SkyDome restart. "
                     "Results without a dronehunter are not useful — aborting run."
                 )
-            print("  Dronehunter appeared after restart. Continuing...")
-            print("  Waiting 30s for background services to finish populating...")
+            print("  Dronehunter appeared after restart. Waiting 30s for background services...")
             time.sleep(30)
             print("  Ready.")
             return
 
-        print(f"  Warning: service did not fully settle within {settle_wait}s, continuing anyway.")
+        print("  Ready.")
 
 
 def _restart_skydome(api_client, base_url: str) -> None:
