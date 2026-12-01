@@ -230,19 +230,55 @@ def main():
                 scenario_registry = _filter_containers_endpoints(registry) if scenario == "containers_present" else registry
                 # Exclude with_tracks_only endpoints from all non-track scenario passes
                 scenario_registry = _exclude_with_tracks_only(scenario_registry)
-                param_resolver = ParamResolver(scenario_registry, http_fn)
 
-                print(f"\nProbing matrix for scenario: {scenario}")
-                results = run_probe_matrix(
-                    client, base_url, scenario_registry, param_resolver, not_found_sig, scenario, args.verbose,
-                    retry_empty_get_max=3, retry_empty_get_delay=2,
-                )
-                print(f"\nRunning ablation for scenario: {scenario}")
-                results = run_ablation(
-                    client, base_url, scenario_registry, results, not_found_sig, scenario, args.verbose
-                )
-                all_endpoint_results.extend(results)
-                param_resolver.cleanup_created_resources()
+                if scenario != "no_containers":
+                    # With-containers scenarios: probe land/drop zone endpoints first, then
+                    # establish baseline zones so the dronehunter can fly, then probe the rest.
+                    zone_registry = _filter_zone_endpoints(scenario_registry)
+                    remaining_registry = _filter_nonzone_endpoints(scenario_registry)
+
+                    print(f"\nProbing land/drop zone endpoints for scenario: {scenario}")
+                    zone_param_resolver = ParamResolver(zone_registry, http_fn)
+                    zone_results = run_probe_matrix(
+                        client, base_url, zone_registry, zone_param_resolver, not_found_sig, scenario, args.verbose,
+                        retry_empty_get_max=3, retry_empty_get_delay=2,
+                    )
+                    print(f"\nRunning ablation for land/drop zone endpoints: {scenario}")
+                    zone_results = run_ablation(
+                        client, base_url, zone_registry, zone_results, not_found_sig, scenario, args.verbose
+                    )
+                    all_endpoint_results.extend(zone_results)
+                    zone_param_resolver.cleanup_created_resources()
+
+                    print(f"\nSetting up baseline zones for scenario: {scenario}...")
+                    _setup_baseline_zones(client, base_url)
+
+                    print(f"\nProbing matrix for scenario: {scenario}")
+                    param_resolver = ParamResolver(remaining_registry, http_fn)
+                    results = run_probe_matrix(
+                        client, base_url, remaining_registry, param_resolver, not_found_sig, scenario, args.verbose,
+                        retry_empty_get_max=3, retry_empty_get_delay=2,
+                    )
+                    print(f"\nRunning ablation for scenario: {scenario}")
+                    results = run_ablation(
+                        client, base_url, remaining_registry, results, not_found_sig, scenario, args.verbose
+                    )
+                    all_endpoint_results.extend(results)
+                    param_resolver.cleanup_created_resources()
+                else:
+                    param_resolver = ParamResolver(scenario_registry, http_fn)
+
+                    print(f"\nProbing matrix for scenario: {scenario}")
+                    results = run_probe_matrix(
+                        client, base_url, scenario_registry, param_resolver, not_found_sig, scenario, args.verbose,
+                        retry_empty_get_max=3, retry_empty_get_delay=2,
+                    )
+                    print(f"\nRunning ablation for scenario: {scenario}")
+                    results = run_ablation(
+                        client, base_url, scenario_registry, results, not_found_sig, scenario, args.verbose
+                    )
+                    all_endpoint_results.extend(results)
+                    param_resolver.cleanup_created_resources()
 
     except ProbeAbortError as e:
         print(f"\nABORTED: {e}")
@@ -416,6 +452,107 @@ def _filter_containers_endpoints(registry: dict) -> dict:
         if ep["path"].startswith("/api/v2/dronehunters")
     ]
     return filtered
+
+
+def _filter_zone_endpoints(registry: dict) -> dict:
+    """Return only drop-zone and land-zone endpoints."""
+    filtered = {k: v for k, v in registry.items() if k != "endpoints"}
+    filtered["endpoints"] = [
+        ep for ep in registry.get("endpoints", [])
+        if "/drop-zones" in ep["path"] or "/land-zones" in ep["path"]
+    ]
+    return filtered
+
+
+def _filter_nonzone_endpoints(registry: dict) -> dict:
+    """Return all endpoints except drop-zone and land-zone paths."""
+    filtered = {k: v for k, v in registry.items() if k != "endpoints"}
+    filtered["endpoints"] = [
+        ep for ep in registry.get("endpoints", [])
+        if "/drop-zones" not in ep["path"] and "/land-zones" not in ep["path"]
+    ]
+    return filtered
+
+
+def _setup_baseline_zones(client, base_url: str):
+    """Create a baseline drop zone and land zone, then assign both to the first dronehunter.
+
+    This ensures the dronehunter has valid zones assigned before the main probe matrix
+    runs, so endpoints that behave differently when the hunter can fly return consistent
+    responses.
+    """
+    # Create baseline drop zone
+    drop_url = base_url.rstrip("/") + "/api/v2/dronehunters/drop-zones"
+    drop_body = {
+        "name": "baseline-drop-zone",
+        "lat": 40.347418427774244,
+        "lon": -111.75820384788443,
+        "alt": 1350.0,
+    }
+    try:
+        resp = client.request("POST", drop_url, json=drop_body)
+        if resp.status_code < 300:
+            print("  Baseline drop zone created OK")
+        else:
+            print(f"  Warning: baseline drop zone creation returned {resp.status_code}")
+    except Exception as e:
+        print(f"  Warning: POST {drop_url} failed ({e})")
+
+    # Create baseline land zone
+    land_url = base_url.rstrip("/") + "/api/v2/dronehunters/land-zones"
+    land_body = {
+        "name": "baseline-land-zone",
+        "lat": 40.34704842666895,
+        "lon": -111.75838355589136,
+        "alt": 1350.0897,
+    }
+    try:
+        resp = client.request("POST", land_url, json=land_body)
+        if resp.status_code < 300:
+            print("  Baseline land zone created OK")
+        else:
+            print(f"  Warning: baseline land zone creation returned {resp.status_code}")
+    except Exception as e:
+        print(f"  Warning: POST {land_url} failed ({e})")
+
+    # Fetch the first dronehunter ID for assignment
+    hunter_id = None
+    try:
+        resp = client.request("GET", base_url.rstrip("/") + "/api/v2/dronehunters")
+        body = resp.json()
+        if isinstance(body, dict):
+            data = body.get("data", [])
+            if isinstance(data, list) and data:
+                hunter_id = data[0].get("hunter_id")
+    except Exception as e:
+        print(f"  Warning: GET /api/v2/dronehunters failed ({e}) — skipping zone assignment")
+        return
+
+    if not hunter_id:
+        print("  Warning: could not find hunter_id — skipping zone assignment")
+        return
+
+    # Assign drop zone
+    assign_drop_url = base_url.rstrip("/") + f"/api/v2/dronehunters/{hunter_id}/drop-zones/assign"
+    try:
+        resp = client.request("POST", assign_drop_url, json={"name": "baseline-drop-zone"})
+        if resp.status_code < 300:
+            print(f"  Baseline drop zone assigned OK (hunter_id={hunter_id})")
+        else:
+            print(f"  Warning: drop zone assignment returned {resp.status_code}")
+    except Exception as e:
+        print(f"  Warning: POST {assign_drop_url} failed ({e})")
+
+    # Assign land zone
+    assign_land_url = base_url.rstrip("/") + f"/api/v2/dronehunters/{hunter_id}/land-zones/assign"
+    try:
+        resp = client.request("POST", assign_land_url, json={"name": "baseline-land-zone"})
+        if resp.status_code < 300:
+            print(f"  Baseline land zone assigned OK (hunter_id={hunter_id})")
+        else:
+            print(f"  Warning: land zone assignment returned {resp.status_code}")
+    except Exception as e:
+        print(f"  Warning: POST {assign_land_url} failed ({e})")
 
 
 def _filter_track_endpoints(registry: dict) -> dict:
