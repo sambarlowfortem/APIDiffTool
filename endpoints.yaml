@@ -1,4 +1,4 @@
-registry_version: 19
+registry_version: 20
 
 # Hand-checked against SkyDome_Smart_API_5.2.3.html
 # Cross-checked against 5.0.9, 5.1.0, 5.2.0 docs (added time-servers write endpoints + radars/relocate)
@@ -1338,76 +1338,89 @@ endpoints:
         calibrated: false
         config:
           advanced:
-            categories: ["drone"]
-            centerFreqMhz: null
+            categories:
+              - "drone-multirotor"
+              - "drone-fixed-wing"
+              - "helicopter"
+              - "airplane"
+              - "bird"
+            centerFreqMhz: 16300
             cpi: 0.128
-            groundFilterNoiseScaleFactor: 1.5
-            groundFilterThresholdMeters: 10
+            groundFilterNoiseScaleFactor: 3
+            groundFilterThresholdMeters: 0
             maxAzimuthDeg: 90
             maxElevationDeg: 90
             minAzimuthDeg: -90
             minElevationDeg: -90
-            minRcsDbsm: -35
+            minRcsDbsm: -10
             notchSpeed: 0
             profileImm: 6
-            rangeResolution: 4
+            rangeResolution: 8
             stationaryTrackThreshold: 3
           hotspotMasks:
             filters: []
             lla: []
             rpy: []
           multiRdr:
-            requireHighPrecisionTimeSource: null
-            timingSlot: 1
+            requireHighPrecisionTimeSource: true
+            timingSlot: 2
+          network:
+            ntpClient:
+              serverAddress: "172.16.0.250"
+              serverPort: 123
           position:
-            fixedAgl: 0
-            fixedRadarHaeAltitude: 1350
-            fixedRadarLatitude: 40.34842
-            fixedRadarLongitude: -111.758634
-            fixedRadarPitch: 33
-            fixedRadarRoll: 1.8100545
-            fixedRadarYaw: 90
+            fixedAgl: 2
+            fixedRadarHaeAltitude: 1234.56
+            fixedRadarLatitude: 40.354194
+            fixedRadarLongitude: -111.768211
+            fixedRadarPitch: 30
+            fixedRadarRoll: 0
+            fixedRadarYaw: 45
           standard:
-            fov: 1
+            fov: 0
             maxDistance: 4000
-        configPort: 9990
+        configPort: 80
+        deviceId: "6aee0dd3fdccfbaa4d14635b"
+        featureId: null
         horizontalFOV:
-          - [40.34842, -111.758634]
-          - [40.35756440138819, -111.75170550084829]
-          - [40.36335142874933, -111.73903556280834]
-          - [40.361690608137174, -111.72845943560293]
-          - [40.35583230750806, -111.72230467249909]
-          - [40.348413252365646, -111.7190479472016]
-          - [40.340996328882014, -111.72231266300895]
-          - [40.33514155380995, -111.72847131114133]
-          - [40.33348526490932, -111.73904423948602]
-          - [40.33927518531915, -111.75170737940414]
-        host: "172.16.0.47"
-        id: "X00330136"
+          - [40.354194, -111.768211]
+          - [40.36472610153196, -111.77191482756365]
+          - [40.37600138999314, -111.76821099999995]
+          - [40.380674487404704, -111.7588963153118]
+          - [40.379823041165565, -111.74878526857913]
+          - [40.37621919054436, -111.73929451167857]
+          - [40.36898699911661, -111.73457005522016]
+          - [40.3612843248826, -111.73345812219873]
+          - [40.35419047373626, -111.73959449003269]
+          - [40.35137109361097, -111.75439086499]
+        host: "172.16.25.91"
+        id: "X00202591"
         mainAltSensor: true
+        maxTrackAglMeters: 1000
+        minTrackAglMeters: -500
         mobile: false
-        model: "R40"
-        name: "Radar X00330136"
-        notes: null
+        model: "R20D"
+        name: "X00202591"
+        notes: "added by mqtt"
         password: "MEGgrq5iT21P2R2g"
-        port: 9991
+        port: 3761
         range: 4000
         simulateGpsLoss: false
         simulated: false
         status: "ON"
-        transmit: true
+        transmit: false
         useTrackElevationFilter: false
         username: "TEST"
-        version: "4.3.0"
+        version: "4.6.5"
         verticalFOV:
-          - [0, 1350]
-          - [831.6467632710378, 5262.590402935222]
-          - [1815.9619989581875, 4914.0260967534705]
-          - [2676.522425435433, 4322.579301909576]
-          - [3354.6822717816963, 3528.556140060108]
-          - [3804.226065180614, 2586.06797749979]
-          - [3994.518139018295, 1559.3438249717753]
-          - [3912.5904029352228, 518.3532367289628]
+          - [0, 1234.56]
+          - [2571.1504387461573, 4298.737772475912]
+          - [2909.494566292195, 3979.526551474934]
+          - [3208.492771020175, 3623.194366811145]
+          - [3464.1016151377544, 3234.56]
+          - [3672.864427521096, 2818.879064156627]
+          - [3831.9580492619557, 2381.7729308443613]
+          - [3939.231012048832, 1929.1527106677213]
 
   - path: /api/v2/sensors/radars/{host}/{port}/test
     methods: [GET]
@@ -1454,13 +1467,13 @@ endpoints:
       id: { from: "POST /api/v2/sensors/radars", field: "_id" }
     body:
       POST:
-        id: "X00330136"
-        transmit: true
-        host: "172.16.0.47"
-        port: 9991
-        configPort: 9990
-        model: "R40"
-        name: "Radar X00330136"
+        id: "X00202591"
+        transmit: false
+        host: "172.16.25.91"
+        port: 3761
+        configPort: 80
+        model: "R20D"
+        name: "X00202591"
 
   - path: /api/v2/sensors/radars/relocate
     methods: [PUT]
@@ -1480,86 +1493,12 @@ endpoints:
 
   - path: /api/v2/sensors/radars/{id}
     methods: [PUT, DELETE]
-    # PUT skipped: requires live radar hardware (172.16.0.47) to accept the update
-    skip_methods: [PUT]
     params:
       id: { from: "POST /api/v2/sensors/radars", field: "_id" }
     body:
       PUT:
-        angle: 120
-        calibrated: false
-        config:
-          advanced:
-            categories: ["drone"]
-            centerFreqMhz: null
-            cpi: 0.128
-            groundFilterNoiseScaleFactor: 1.5
-            groundFilterThresholdMeters: 10
-            maxAzimuthDeg: 90
-            maxElevationDeg: 90
-            minAzimuthDeg: -90
-            minElevationDeg: -90
-            minRcsDbsm: -35
-            notchSpeed: 0
-            profileImm: 6
-            rangeResolution: 4
-            stationaryTrackThreshold: 3
-          hotspotMasks:
-            filters: []
-            lla: []
-            rpy: []
-          multiRdr:
-            requireHighPrecisionTimeSource: null
-            timingSlot: 1
-          position:
-            fixedAgl: 0
-            fixedRadarHaeAltitude: 1350
-            fixedRadarLatitude: 40.34842
-            fixedRadarLongitude: -111.758634
-            fixedRadarPitch: 33
-            fixedRadarRoll: 1.8100545
-            fixedRadarYaw: 90
-          standard:
-            fov: 1
-            maxDistance: 4000
-        configPort: 9990
-        horizontalFOV:
-          - [40.34842, -111.758634]
-          - [40.35756440138819, -111.75170550084829]
-          - [40.36335142874933, -111.73903556280834]
-          - [40.361690608137174, -111.72845943560293]
-          - [40.35583230750806, -111.72230467249909]
-          - [40.348413252365646, -111.7190479472016]
-          - [40.340996328882014, -111.72231266300895]
-          - [40.33514155380995, -111.72847131114133]
-          - [40.33348526490932, -111.73904423948602]
-          - [40.33927518531915, -111.75170737940414]
-        host: "172.16.0.47"
-        id: "X00330136"
-        mainAltSensor: true
-        mobile: false
-        model: "R40"
-        name: "Radar X00330136 Updated"
-        notes: null
-        password: "MEGgrq5iT21P2R2g"
-        port: 9991
-        range: 4000
-        simulateGpsLoss: false
-        simulated: false
-        status: "ON"
-        transmit: true
-        useTrackElevationFilter: false
-        username: "TEST"
-        version: "4.3.0"
-        verticalFOV:
-          - [0, 1350]
-          - [831.6467632710378, 5262.590402935222]
-          - [1815.9619989581875, 4914.0260967534705]
-          - [2676.522425435433, 4322.579301909576]
-          - [3354.6822717816963, 3528.556140060108]
-          - [3804.226065180614, 2586.06797749979]
-          - [3994.518139018295, 1559.3438249717753]
-          - [3912.5904029352228, 518.3532367289628]
+        id: "X00202591"
+        calibrated: true
 
   - path: /api/v2/sensors/radars/delete-multiple
     methods: [DELETE]
