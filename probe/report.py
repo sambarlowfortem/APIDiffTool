@@ -4,7 +4,7 @@ import copy
 import json
 import os
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader
 
 
 def _truncate_body(body, max_array=3, max_str=200):
@@ -136,7 +136,7 @@ def generate_report(
     template_dir = os.path.join(os.path.dirname(__file__), "templates")
     env = Environment(
         loader=FileSystemLoader(template_dir),
-        autoescape=select_autoescape(["html"]),
+        autoescape=True,
     )
     template = env.get_template("report.html.j2")
 
