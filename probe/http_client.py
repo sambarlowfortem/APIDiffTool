@@ -55,6 +55,9 @@ class HttpClient:
                     continue
                 if self._delay > 0:
                     time.sleep(self._delay)
+                # Camera POST race: backend propagation can lag the response
+                if method == "POST" and "/api/v2/sensors/cameras" in url and resp.status_code < 300:
+                    time.sleep(10)
                 return resp
             except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as e:
                 if self._trace:
