@@ -99,7 +99,7 @@ def probe_endpoint(
     response_schema = None
     if exists and resp.status_code < 300:
         try:
-            exhaust = "/system/notifications" in path_template
+            exhaust = "/system/notifications" in path_template or "/api/v2/tracks" in path_template
             schema = infer_schema_from_body(raw_body, exhaust_arrays=exhaust)
             if schema:
                 # Mark all fields as required initially (single sample)

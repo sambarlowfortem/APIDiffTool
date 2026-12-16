@@ -701,7 +701,7 @@ function runDiff() {
       // Response schema changes
       // Known Mongoose/DB artefacts that leak inconsistently and are not real API fields.
       const RESPONSE_FIELD_SUPPRESSIONS = {
-        '/api/v2/sensors/cameras/': ['__v', 'data.__v', 'data[].__v'],
+        '/api/v2/sensors/cameras/': ['__v', 'data.__v', 'data[].__v', 'id', 'data.id', 'data[].id'],
         '/api/v2/reports/dashboard': ['data[].operators'],
         '/api/v2/dronehunters': ['data[].calibration_progress'],
       };

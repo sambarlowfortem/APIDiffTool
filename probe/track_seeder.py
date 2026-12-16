@@ -1,9 +1,6 @@
-"""Set up a live UDP track stream so reports/tracks endpoints return real data."""
+"""Set up datastream config and zone, then wait for the camera-sim track A90 to appear."""
 
 import json
-import random
-import socket
-import threading
 import time
 
 import requests as _requests
@@ -12,12 +9,17 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 _DATASTREAM_PATH = "/datastream/config"
+_TRACKS_PATH = "/api/v2/tracks"
+_ZONES_PATH = "/api/v2/zones"
 
+_REQUIRED_INPUT_CONFIG = {
+    "enabled": True,
+    "type": "inputStreamConfig",
+    "method": "udp",
+    "trackFormat": "json",
+}
 
-class TrackSeederError(Exception):
-    """Raised when the datastream config setup or track validation fails."""
-
-_DATASTREAM_CONFIG = {
+_INPUT_STREAM_CONFIG_BODY = {
     "apiKey": "",
     "associateInput": False,
     "asterixSystemAreaCode": 0,
@@ -27,85 +29,139 @@ _DATASTREAM_CONFIG = {
     "host": "",
     "method": "udp",
     "password": "",
-    "rdrNavStreamEnabled": False,
     "trackFormat": "json",
     "type": "inputStreamConfig",
     "username": "",
 }
 
-_TRACK_PAYLOAD = json.dumps([{
-    "id": "RED1567890",
-    "sensor": "R30",
-    "type": "Radar",
-    "lla": [40.3471, -111.780331, 1451.35938],
-    "agl": 19.685835,
-    "velocityNED": [0, 0, 0],
-}]).encode("utf-8")
+_PROBE_ZONE_BODY = {
+    "featureId": "xyRC99GswGU0v4v1RgVQkPQKGjUEpv86",
+    "name": "probe-zone",
+    "active": True,
+    "shape": "Polygon",
+    "floor": 10,
+    "ceiling": 200,
+    "path": [
+        [40.344861892026245, -111.76318446476151],
+        [40.34357945910341, -111.76641684685059],
+        [40.33976576452039, -111.76619545081712],
+        [40.33706567340934, -111.76185608856065],
+        [40.33760570027653, -111.75857942726522],
+        [40.340710770881316, -111.75609979169015],
+        [40.34405193722699, -111.75738388868425],
+        [40.34516562256883, -111.75959784901906],
+        [40.344861892026245, -111.76318446476151],
+    ],
+    "notes": "",
+    "kind": "regular",
+    "polygon": {
+        "type": "Feature",
+        "geometry": {
+            "type": "Polygon",
+            "coordinates": [[
+                [-111.76318446476151, 40.344861892026245],
+                [-111.76641684685059, 40.34357945910341],
+                [-111.76619545081712, 40.33976576452039],
+                [-111.76185608856065, 40.33706567340934],
+                [-111.75857942726522, 40.33760570027653],
+                [-111.75609979169015, 40.340710770881316],
+                [-111.75738388868425, 40.34405193722699],
+                [-111.75959784901906, 40.34516562256883],
+                [-111.76318446476151, 40.344861892026245],
+            ]],
+        },
+    },
+}
+
+
+class TrackSeederError(Exception):
+    """Raised when the datastream config setup or track validation fails."""
 
 
 class TrackSeeder:
-    """Clears the datastream config, posts a fresh UDP input config, then sends
-    live track packets so that the reports/tracks endpoints have data to return."""
+    """Ensures the datastream is configured for UDP input and a probe zone exists,
+    then waits for the camera-sim to deliver track A90 before the probe pass runs."""
 
-    def __init__(
-        self,
-        client,
-        base_url: str,
-        device_ip: str = "172.16.0.250",
-        device_port: int = 8300,
-    ):
+    def __init__(self, client, base_url: str, **kwargs):
         self._client = client
         self._base_url = base_url.rstrip("/")
-        self._device_ip = device_ip
-        self._device_port = device_port
-        self._stop_event = threading.Event()
-        self._thread: threading.Thread | None = None
 
     def setup(self):
-        """DELETE existing datastream config then POST a fresh UDP input config.
+        """Ensure a valid inputStreamConfig exists in /datastream/config, then create a probe zone."""
+        self._ensure_datastream_config()
+        self._create_probe_zone()
 
-        Uses a fresh requests session (no accumulated httpx cookies or state) to
-        match the reference integration script exactly.
-        """
+    def _ensure_datastream_config(self):
         url = self._base_url + _DATASTREAM_PATH
         token = self._client._auth.get_token()
         headers = {"Authorization": f"Bearer {token}"}
 
-        print("  [track-seeder] DELETE /datastream/config — clearing existing config")
-        resp = _requests.delete(url, headers=headers, verify=False)
-        if resp.status_code not in (200, 204, 404):
+        print("  [track-seeder] GET /datastream/config — checking for inputStreamConfig")
+        resp = _requests.get(url, headers=headers, verify=False)
+        if resp.status_code != 200:
             raise TrackSeederError(
-                f"DELETE /datastream/config returned HTTP {resp.status_code} — cannot set up clean datastream config"
+                f"GET /datastream/config returned HTTP {resp.status_code}"
             )
 
-        print("  [track-seeder] POST /datastream/config — registering UDP input")
-        resp = _requests.post(url, json=_DATASTREAM_CONFIG, headers=headers, verify=False)
+        try:
+            body = resp.json()
+        except Exception:
+            raise TrackSeederError("GET /datastream/config returned non-JSON response")
+
+        data = body.get("data") if isinstance(body, dict) else body
+        if isinstance(data, list):
+            configs = data
+        elif isinstance(data, dict):
+            configs = [data]
+        else:
+            configs = []
+
+        # Check for a correctly-configured inputStreamConfig entry
+        good_config = next(
+            (c for c in configs
+             if isinstance(c, dict)
+             and c.get("type") == "inputStreamConfig"
+             and c.get("enabled") is True
+             and c.get("method") == "udp"
+             and c.get("trackFormat") == "json"),
+            None,
+        )
+
+        if good_config is not None:
+            print("  [track-seeder] inputStreamConfig already configured correctly")
+            return
+
+        any_input_config = any(
+            isinstance(c, dict) and c.get("type") == "inputStreamConfig"
+            for c in configs
+        )
+        if any_input_config:
+            print("  [track-seeder] inputStreamConfig exists but settings are wrong — posting correct config")
+        else:
+            print("  [track-seeder] No inputStreamConfig found — posting UDP input config")
+
+        resp = _requests.post(url, json=_INPUT_STREAM_CONFIG_BODY, headers=headers, verify=False)
         if resp.status_code not in (200, 201):
             raise TrackSeederError(
-                f"POST /datastream/config returned HTTP {resp.status_code} — datastream config not registered"
+                f"POST /datastream/config returned HTTP {resp.status_code}"
             )
+        print("  [track-seeder] Datastream config posted OK")
 
-    def start_udp_sender(self):
-        """Spawn a daemon thread that sends track data over UDP once per second."""
-        self._stop_event.clear()
-        self._thread = threading.Thread(
-            target=self._udp_loop,
-            daemon=True,
-            name="track-udp-sender",
-        )
-        self._thread.start()
-        print(f"  [track-seeder] UDP sender started → {self._device_ip}:{self._device_port}")
+    def _create_probe_zone(self):
+        url = self._base_url + _ZONES_PATH
+        token = self._client._auth.get_token()
+        headers = {"Authorization": f"Bearer {token}"}
+
+        print("  [track-seeder] POST /api/v2/zones — creating probe zone")
+        resp = _requests.post(url, json=_PROBE_ZONE_BODY, headers=headers, verify=False)
+        if resp.status_code not in (200, 201):
+            print(f"  [track-seeder] Warning: zone creation returned HTTP {resp.status_code} (continuing)")
+        else:
+            print("  [track-seeder] Probe zone created OK")
 
     def wait_for_tracks(self, max_wait: int = 60) -> bool:
-        """Poll GET /api/v2/tracks until live track data appears or max_wait seconds elapse.
-
-        Returns True when at least one track with non-empty newPoints is seen.
-        Returns False if max_wait is exhausted without any data.
-
-        Uses a fresh requests call (no accumulated httpx cookies) matching the
-        reference integration script.
-        """
-        url = self._base_url + "/api/v2/tracks"
+        """Poll GET /api/v2/tracks until track A90 appears or max_wait seconds elapse."""
+        url = self._base_url + _TRACKS_PATH
         deadline = time.monotonic() + max_wait
         attempt = 0
         while time.monotonic() < deadline:
@@ -119,28 +175,17 @@ class TrackSeeder:
                 except Exception:
                     body = None
 
-                if resp.status_code == 200 and _has_live_tracks(body):
-                    print(f"  [track-seeder] Live tracks confirmed on attempt {attempt}")
+                if resp.status_code == 200 and _has_a90_track(body):
+                    print(f"  [track-seeder] Track A90 confirmed on attempt {attempt}")
                     return True
 
-                # Print full diagnostics on every failed attempt
-                print(f"  [track-seeder] attempt {attempt} — no tracks yet")
-                print(f"    URL    : GET {url}")
-                print(f"    Token  : {token[:12]}…{token[-6:]}")
+                print(f"  [track-seeder] attempt {attempt} — track A90 not yet present")
                 print(f"    Status : {resp.status_code}")
                 if isinstance(body, dict):
                     data = body.get("data")
                     if isinstance(data, dict):
-                        track_count = len(data)
-                        sample = {}
-                        if track_count:
-                            first_key = next(iter(data))
-                            track = data[first_key]
-                            sample = {
-                                "id": first_key,
-                                "newPoints": track.get("newPoints", "(missing)"),
-                            }
-                        print(f"    Tracks : {track_count} in data  sample={sample}")
+                        keys = list(data.keys())
+                        print(f"    Tracks : {len(keys)} present — {keys[:5]}")
                     else:
                         print(f"    Body   : {json.dumps(body)[:300]}")
                 elif body is not None:
@@ -153,40 +198,19 @@ class TrackSeeder:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            sleep_time = min(random.uniform(1.0, 2.0), remaining)
+            sleep_time = min(2.0, remaining)
             print(f"  [track-seeder] retrying in {sleep_time:.1f}s… ({remaining:.0f}s remaining)")
             time.sleep(sleep_time)
         return False
 
     def stop(self):
-        """Signal the UDP sender to stop and wait for it to exit."""
-        self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=5)
-            self._thread = None
-        print("  [track-seeder] UDP sender stopped")
-
-    def _udp_loop(self):
-        sock = None
-        try:
-            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.connect((self._device_ip, self._device_port))
-            while not self._stop_event.is_set():
-                sock.send(_TRACK_PAYLOAD)
-                self._stop_event.wait(1.0)
-        except Exception as e:
-            print(f"  [track-seeder] UDP error: {e}")
-        finally:
-            if sock is not None:
-                try:
-                    sock.close()
-                except Exception:
-                    pass
+        """No-op — no background threads to clean up."""
+        pass
 
 
-def _has_live_tracks(body) -> bool:
-    """Return True if body contains at least one track entry in data."""
+def _has_a90_track(body) -> bool:
+    """Return True if the tracks response contains a track with key A90."""
     if not isinstance(body, dict):
         return False
     data = body.get("data")
-    return isinstance(data, dict) and len(data) > 0
+    return isinstance(data, dict) and "A90" in data

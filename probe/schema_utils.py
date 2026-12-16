@@ -32,9 +32,10 @@ def _flatten(value, prefix: str, result: dict, exhaust_arrays: bool = False):
         # to a single <trackID> placeholder so the schema is stable across runs.
         if value and all(_is_dynamic_id_key(k) for k in value):
             key = f"{prefix}.{_TRACK_ID_PLACEHOLDER}" if prefix else _TRACK_ID_PLACEHOLDER
-            first_val = next(iter(value.values()))
+            # Prefer A90 (camera-sim track) for stable schema inference; fall back to first.
+            preferred_val = value.get("A90") or next(iter(value.values()))
             result[key] = {"type": "object"}
-            _flatten(first_val, key, result, exhaust_arrays)
+            _flatten(preferred_val, key, result, exhaust_arrays)
             return
         for k, v in value.items():
             key = f"{prefix}.{k}" if prefix else k

@@ -66,14 +66,8 @@ def parse_args():
                    help="Include a full request-by-request trace in the HTML report (dev/debug mode)")
     p.add_argument("--skip-track-seeding", action="store_true",
                    help="Skip the track-seeded re-probe of reports/tracks endpoints")
-    p.add_argument("--track-settle-wait", type=int, default=5,
-                   help="Seconds to wait after starting UDP track sender before probing (default: 5)")
-    p.add_argument("--track-device-ip", default="172.16.0.250",
-                   help="IP to send UDP track packets to (default: 172.16.0.250)")
-    p.add_argument("--track-device-port", type=int, default=8300,
-                   help="UDP port for track packets (default: 8300)")
     p.add_argument("--track-wait-timeout", type=int, default=60,
-                   help="Seconds to wait for live tracks to appear before aborting (default: 60)")
+                   help="Seconds to wait for track A90 to appear before aborting (default: 60)")
     return p.parse_args()
 
 
@@ -301,11 +295,7 @@ def main():
             def wt_http_fn(method, url, **kwargs):
                 return wt_client.request(method, url, **kwargs)
 
-            seeder = TrackSeeder(
-                wt_client, base_url,
-                device_ip=args.track_device_ip,
-                device_port=args.track_device_port,
-            )
+            seeder = TrackSeeder(wt_client, base_url)
             try:
                 try:
                     seeder.setup()
@@ -320,17 +310,16 @@ def main():
                     print(f"{'='*60}")
                     sys.exit(1)
 
-                seeder.start_udp_sender()
-                print(f"  Waiting up to {args.track_wait_timeout}s for live tracks to appear...")
+                print(f"  Waiting up to {args.track_wait_timeout}s for track A90 to appear...")
                 if not seeder.wait_for_tracks(max_wait=args.track_wait_timeout):
                     auth.stop_auto_refresh()
                     client.close()
                     wt_client.close()
                     print(f"\n{'='*60}")
-                    print("FATAL: No live tracks received from GET /api/v2/tracks")
+                    print("FATAL: Track A90 not found in GET /api/v2/tracks")
                     print(f"       within {args.track_wait_timeout}s.")
                     print("This run is not useable — track endpoints would record empty schemas.")
-                    print("Check the UDP track source and datastream config, then re-run.")
+                    print("Check the camera sim is running and sending track A90, then re-run.")
                     print(f"{'='*60}")
                     sys.exit(1)
 
