@@ -23,7 +23,7 @@ from probe.auth import AuthManager, AuthError
 from probe.baseline import record_not_found_baseline, matches_not_found
 from probe.containers import ContainerManager, SCENARIOS, ProbeAbortError
 from probe.http_client import HttpClient
-from probe.matrix import run_probe_matrix
+from probe.matrix import run_probe_matrix, A90ZoneRetryExhausted
 from probe.ablation import run_ablation
 from probe.registry import load_registry, RegistryError, ParamResolver
 from probe.report import generate_report
@@ -68,6 +68,9 @@ def parse_args():
                    help="Skip the track-seeded re-probe of reports/tracks endpoints")
     p.add_argument("--track-wait-timeout", type=int, default=60,
                    help="Seconds to wait for track A90 to appear before aborting (default: 60)")
+    p.add_argument("--camera", choices=["simulated", "real"], default="simulated",
+                   help="Camera type to add during the probe. 'simulated' uses the visionflex sim "
+                        "(default); 'real' uses the infiniti_sentry at 172.16.16.9.")
     return p.parse_args()
 
 
@@ -131,6 +134,22 @@ def main():
         print(f"ERROR: {e}")
         sys.exit(1)
     print(f"Registry v{registry['registry_version']} loaded ({len(registry.get('endpoints', []))} endpoints)")
+
+    if args.camera == "real":
+        _override_camera_body(registry, {
+            "name": 1,
+            "controllerHostname": "172.16.16.9",
+            "hardwareModel": "infiniti_sentry",
+            "latitude": 40.3478,
+            "longitude": -111.754519,
+            "altitude": 1360.0,
+            "roll": 0.0,
+            "pitch": 0.0,
+            "yaw": 0.0,
+        })
+        print("Camera  : real (infiniti_sentry @ 172.16.16.9)")
+    else:
+        print("Camera  : simulated (visionflex)")
 
     # Auth
     print("Authenticating...")
@@ -323,13 +342,35 @@ def main():
                     print(f"{'='*60}")
                     sys.exit(1)
 
+                print("  Waiting for A90 currentZones[0] to populate (up to 10 attempts)...")
+                if not seeder.wait_for_a90_zone(max_attempts=10):
+                    auth.stop_auto_refresh()
+                    client.close()
+                    wt_client.close()
+                    print(f"\n{'='*60}")
+                    print("FATAL: A90 currentZones[0] never contained a valid zone string")
+                    print("       after 10 attempts.")
+                    print("Ensure the probe zone overlaps the camera sim track path and re-run.")
+                    print(f"{'='*60}")
+                    sys.exit(1)
+
                 track_param_resolver = ParamResolver(track_registry, wt_http_fn)
                 print("\nProbing track endpoints (with live tracks)")
-                track_results = run_probe_matrix(
-                    wt_client, base_url, track_registry, track_param_resolver,
-                    not_found_sig, "with_tracks", args.verbose,
-                    retry_empty_get_max=20, retry_empty_get_delay=0,
-                )
+                try:
+                    track_results = run_probe_matrix(
+                        wt_client, base_url, track_registry, track_param_resolver,
+                        not_found_sig, "with_tracks", args.verbose,
+                        retry_empty_get_max=20, retry_empty_get_delay=0,
+                    )
+                except A90ZoneRetryExhausted as e:
+                    auth.stop_auto_refresh()
+                    client.close()
+                    wt_client.close()
+                    print(f"\n{'='*60}")
+                    print(f"FATAL: {e}")
+                    print("Ensure the probe zone overlaps the camera sim track path and re-run.")
+                    print(f"{'='*60}")
+                    sys.exit(1)
                 print("\nRunning ablation for track endpoints")
                 track_results = run_ablation(
                     wt_client, base_url, track_registry, track_results,
@@ -371,6 +412,14 @@ def main():
     print(f"Report written  : {report_path}")
 
     print("\nDone.")
+
+
+def _override_camera_body(registry: dict, body: dict):
+    """Replace the POST body for /api/v2/sensors/cameras in-place."""
+    for ep in registry.get("endpoints", []):
+        if ep.get("path") == "/api/v2/sensors/cameras":
+            ep.setdefault("body", {})["POST"] = body
+            return
 
 
 def _sig_status(sig: dict) -> str:

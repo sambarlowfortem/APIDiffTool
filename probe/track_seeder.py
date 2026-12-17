@@ -12,13 +12,6 @@ _DATASTREAM_PATH = "/datastream/config"
 _TRACKS_PATH = "/api/v2/tracks"
 _ZONES_PATH = "/api/v2/zones"
 
-_REQUIRED_INPUT_CONFIG = {
-    "enabled": True,
-    "type": "inputStreamConfig",
-    "method": "udp",
-    "trackFormat": "json",
-}
-
 _INPUT_STREAM_CONFIG_BODY = {
     "apiKey": "",
     "associateInput": False,
@@ -35,41 +28,74 @@ _INPUT_STREAM_CONFIG_BODY = {
 }
 
 _PROBE_ZONE_BODY = {
-    "featureId": "xyRC99GswGU0v4v1RgVQkPQKGjUEpv86",
-    "name": "probe-zone",
+    "featureId": "MkB8qAYzYM54ggrN6rEDB03hpNNsL1uW",
+    "name": "probe-zone-for-tracks",
     "active": True,
     "shape": "Polygon",
     "floor": 10,
     "ceiling": 200,
     "path": [
-        [40.344861892026245, -111.76318446476151],
-        [40.34357945910341, -111.76641684685059],
-        [40.33976576452039, -111.76619545081712],
-        [40.33706567340934, -111.76185608856065],
-        [40.33760570027653, -111.75857942726522],
-        [40.340710770881316, -111.75609979169015],
-        [40.34405193722699, -111.75738388868425],
-        [40.34516562256883, -111.75959784901906],
-        [40.344861892026245, -111.76318446476151],
+        [40.34362979718179, -111.76457419231002],
+        [40.34419430224989, -111.76303733789594],
+        [40.34223262682315, -111.76238926675771],
+        [40.34370036057365, -111.76109312448091],
+        [40.34305117458396, -111.75990808011356],
+        [40.34196447970703, -111.76164861402796],
+        [40.34267012772392, -111.75948220479395],
+        [40.34106123947441, -111.75911187842925],
+        [40.34152697422934, -111.76175971193743],
+        [40.339494653520205, -111.76075983075245],
+        [40.339466426412486, -111.76362986007962],
+        [40.341442295422354, -111.76246333203058],
+        [40.34100478655816, -111.7655555571767],
+        [40.34275480499019, -111.76553704085839],
+        [40.341893914499366, -111.76287069103189],
+        [40.34362979718179, -111.76457419231002],
     ],
     "notes": "",
     "kind": "regular",
     "polygon": {
         "type": "Feature",
+        "properties": {},
         "geometry": {
             "type": "Polygon",
             "coordinates": [[
-                [-111.76318446476151, 40.344861892026245],
-                [-111.76641684685059, 40.34357945910341],
-                [-111.76619545081712, 40.33976576452039],
-                [-111.76185608856065, 40.33706567340934],
-                [-111.75857942726522, 40.33760570027653],
-                [-111.75609979169015, 40.340710770881316],
-                [-111.75738388868425, 40.34405193722699],
-                [-111.75959784901906, 40.34516562256883],
-                [-111.76318446476151, 40.344861892026245],
+                [-111.76457419231002, 40.34362979718179],
+                [-111.76303733789594, 40.34419430224989],
+                [-111.76238926675771, 40.34223262682315],
+                [-111.76109312448091, 40.34370036057365],
+                [-111.75990808011356, 40.34305117458396],
+                [-111.76164861402796, 40.34196447970703],
+                [-111.75948220479395, 40.34267012772392],
+                [-111.75911187842925, 40.34106123947441],
+                [-111.76175971193743, 40.34152697422934],
+                [-111.76075983075245, 40.339494653520205],
+                [-111.76362986007962, 40.339466426412486],
+                [-111.76246333203058, 40.341442295422354],
+                [-111.7655555571767, 40.34100478655816],
+                [-111.76553704085839, 40.34275480499019],
+                [-111.76287069103189, 40.341893914499366],
+                [-111.76457419231002, 40.34362979718179],
             ]],
         },
+    },
+    "centerOfMass": {
+        "type": "Feature",
+        "properties": {},
+        "geometry": {
+            "type": "Point",
+            "coordinates": [40.34177314498333, -111.76238842144446],
+        },
+    },
+    "styles": {
+        "fillColor": "#3596F4",
+        "fillOpacity": 0.1,
+        "borderDash": "small",
+        "borderWidth": 2,
+        "labelFontSize": "small",
+        "labelFontColor": "#FFFFFF",
+        "labelBackgroundColor": "#000000",
+        "labelBackgroundOpacity": 0.5,
     },
 }
 
@@ -96,50 +122,17 @@ class TrackSeeder:
         token = self._client._auth.get_token()
         headers = {"Authorization": f"Bearer {token}"}
 
-        print("  [track-seeder] GET /datastream/config — checking for inputStreamConfig")
-        resp = _requests.get(url, headers=headers, verify=False)
-        if resp.status_code != 200:
+        # Clear all existing entries so we start from a known state, then POST the
+        # correct inputStreamConfig. The GET response format is ambiguous (data can be
+        # an empty string when no entries exist), so conditional detection is unreliable.
+        print("  [track-seeder] DELETE /datastream/config — clearing all entries")
+        resp = _requests.delete(url, headers=headers, verify=False)
+        if resp.status_code not in (200, 204):
             raise TrackSeederError(
-                f"GET /datastream/config returned HTTP {resp.status_code}"
+                f"DELETE /datastream/config returned HTTP {resp.status_code}"
             )
 
-        try:
-            body = resp.json()
-        except Exception:
-            raise TrackSeederError("GET /datastream/config returned non-JSON response")
-
-        data = body.get("data") if isinstance(body, dict) else body
-        if isinstance(data, list):
-            configs = data
-        elif isinstance(data, dict):
-            configs = [data]
-        else:
-            configs = []
-
-        # Check for a correctly-configured inputStreamConfig entry
-        good_config = next(
-            (c for c in configs
-             if isinstance(c, dict)
-             and c.get("type") == "inputStreamConfig"
-             and c.get("enabled") is True
-             and c.get("method") == "udp"
-             and c.get("trackFormat") == "json"),
-            None,
-        )
-
-        if good_config is not None:
-            print("  [track-seeder] inputStreamConfig already configured correctly")
-            return
-
-        any_input_config = any(
-            isinstance(c, dict) and c.get("type") == "inputStreamConfig"
-            for c in configs
-        )
-        if any_input_config:
-            print("  [track-seeder] inputStreamConfig exists but settings are wrong — posting correct config")
-        else:
-            print("  [track-seeder] No inputStreamConfig found — posting UDP input config")
-
+        print("  [track-seeder] POST /datastream/config — adding UDP inputStreamConfig")
         resp = _requests.post(url, json=_INPUT_STREAM_CONFIG_BODY, headers=headers, verify=False)
         if resp.status_code not in (200, 201):
             raise TrackSeederError(
@@ -203,6 +196,29 @@ class TrackSeeder:
             time.sleep(sleep_time)
         return False
 
+    def wait_for_a90_zone(self, max_attempts: int = 10) -> bool:
+        """Poll GET /api/v2/tracks until A90's currentZones[0] is a non-empty string.
+
+        Returns True on success, False if max_attempts is exhausted.
+        """
+        url = self._base_url + _TRACKS_PATH
+        for attempt in range(1, max_attempts + 1):
+            try:
+                token = self._client._auth.get_token()
+                headers = {"Authorization": f"Bearer {token}"}
+                resp = _requests.get(url, headers=headers, verify=False)
+                body = resp.json() if resp.status_code == 200 else None
+                zone = _get_a90_first_zone(body)
+                if zone:
+                    print(f"  [track-seeder] A90 currentZones[0] confirmed on attempt {attempt}: {zone!r}")
+                    return True
+                print(f"  [track-seeder] attempt {attempt}/{max_attempts} — A90 currentZones[0] not yet a valid string")
+            except Exception as e:
+                print(f"  [track-seeder] attempt {attempt}/{max_attempts} — request error: {e}")
+            if attempt < max_attempts:
+                time.sleep(2)
+        return False
+
     def stop(self):
         """No-op — no background threads to clean up."""
         pass
@@ -214,3 +230,20 @@ def _has_a90_track(body) -> bool:
         return False
     data = body.get("data")
     return isinstance(data, dict) and "A90" in data
+
+
+def _get_a90_first_zone(body) -> str:
+    """Return currentZones[0] for track A90 if it is a non-empty string, else empty string."""
+    if not isinstance(body, dict):
+        return ""
+    data = body.get("data")
+    if not isinstance(data, dict):
+        return ""
+    a90 = data.get("A90")
+    if not isinstance(a90, dict):
+        return ""
+    zones = a90.get("currentZones")
+    if not isinstance(zones, list) or not zones:
+        return ""
+    first = zones[0]
+    return first if isinstance(first, str) and first else ""

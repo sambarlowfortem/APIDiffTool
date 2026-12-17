@@ -54,8 +54,17 @@ def _flatten(value, prefix: str, result: dict, exhaust_arrays: bool = False):
                             if isinstance(item, dict):
                                 _flatten(item, arr_key, result, exhaust_arrays)
                     else:
+                        typ = _type_of(first)
                         fmt = detect(first)
-                        result[arr_key] = {"type": _type_of(first), "format": fmt}
+                        for item in items_to_scan[1:]:
+                            new_typ = _type_of(item)
+                            typ = typ if typ == new_typ else "string"
+                            item_fmt = detect(item)
+                            if item_fmt and fmt:
+                                fmt = merge_formats(fmt, item_fmt)
+                            else:
+                                fmt = fmt or item_fmt
+                        result[arr_key] = {"type": typ, "format": fmt}
             else:
                 fmt = detect(v)
                 result[key] = {"type": _type_of(v), "format": fmt}

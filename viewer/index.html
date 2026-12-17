@@ -903,7 +903,7 @@ function unflattenSchema(schemaMap) {
       if (!cur.fields) cur.fields = {};
       if (isLast) {
         if (isArr) {
-          if (!cur.fields[name] || cur.fields[name]._type !== 'array') cur.fields[name] = { _type: 'array', items: { _type: 'unknown' } };
+          if (!cur.fields[name] || cur.fields[name]._type !== 'array') cur.fields[name] = { _type: 'array', items: { _type: 'leaf', ...info } };
         } else {
           cur.fields[name] = { _type: 'leaf', ...info };
         }

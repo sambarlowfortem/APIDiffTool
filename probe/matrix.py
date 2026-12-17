@@ -13,6 +13,12 @@ from .schema_utils import infer_schema_from_body, merge_schemas, finalize_schema
 ALL_METHODS = ["POST", "PUT", "GET", "DELETE"]
 WRITABLE_METHODS = {"POST", "PUT"}
 
+_A90_ZONE_RETRY_LIMIT = 10
+
+
+class A90ZoneRetryExhausted(Exception):
+    """Raised when GET /api/v2/tracks still has empty A90 currentZones after the retry limit."""
+
 
 def substitute_params(path_template: str, resolved: dict) -> str:
     def _replace(m):
@@ -312,10 +318,29 @@ def _is_empty_response(entry: dict) -> bool:
     return False
 
 
+def _a90_zones_empty(entry: dict) -> bool:
+    """Return True if A90 is present but currentZones contains only empty strings."""
+    raw = entry.get("_raw_resp", {})
+    body = raw.get("body")
+    if not isinstance(body, dict):
+        return False
+    data = body.get("data")
+    if not isinstance(data, dict) or "A90" not in data:
+        return False
+    a90 = data["A90"]
+    if not isinstance(a90, dict):
+        return False
+    zones = a90.get("currentZones")
+    if not isinstance(zones, list) or not zones:
+        return False
+    return all(not (isinstance(z, str) and z) for z in zones)
+
+
 def _should_retry_get(entry: dict, post_succeeded: bool = False) -> bool:
     """Return True if this GET should be retried.
 
-    For /api/v2/tracks: retries on empty response or 429 (rate-limited at 1Hz).
+    For /api/v2/tracks: retries on empty response, 429 (rate-limited at 1Hz),
+    or when A90's currentZones contains only empty strings.
     For any other endpoint where the preceding POST succeeded: retries on empty
     data, to handle server-side list caches that haven't been invalidated yet.
     """
@@ -326,7 +351,9 @@ def _should_retry_get(entry: dict, post_succeeded: bool = False) -> bool:
     if path == "/api/v2/tracks":
         if status == 429:
             return True  # rate-limited; retry after mandatory 1s sleep in the retry loop
-        return _is_empty_response(entry)
+        if _is_empty_response(entry):
+            return True
+        return _a90_zones_empty(entry)
 
     if post_succeeded:
         return _is_empty_response(entry)
@@ -402,11 +429,23 @@ def run_probe_matrix(
                 is_std = _should_retry_get(entry, post_succeeded=post_succeeded_for_ep)
                 is_incomplete = bool(get_retry_while_conds) and _check_get_retry_while(entry, get_retry_while_conds)
 
+                if path_template == "/api/v2/tracks" and not is_std and not is_incomplete:
+                    raw = entry.get("_raw_resp", {})
+                    body = raw.get("body") or {}
+                    a90 = (body.get("data") or {}).get("A90") or {}
+                    zones = a90.get("currentZones") or []
+                    zone_str = zones[0] if zones else "(none)"
+                    print(f"    [{scenario}] GET {path_template} — A90 currentZones[0] = {zone_str!r} (OK, no retry needed)")
+
                 if is_std or is_incomplete:
+                    a90_zone_attempts = 0
                     for attempt in range(1, retry_empty_get_max + 1):
                         raw_status = entry.get("_raw_resp", {}).get("status", 0)
                         if is_incomplete:
                             reason = "incomplete field"
+                            time.sleep(2)
+                        elif path_template == "/api/v2/tracks" and _a90_zones_empty(entry):
+                            reason = "A90 currentZones empty — waiting 2s"
                             time.sleep(2)
                         elif path_template == "/api/v2/tracks":
                             # /api/v2/tracks is rate-limited at 1Hz; avoid phase-locking with the data window.
@@ -416,15 +455,33 @@ def run_probe_matrix(
                             reason = "empty response"
                             if retry_empty_get_delay > 0:
                                 time.sleep(retry_empty_get_delay)
-                        if verbose:
+                        if path_template == "/api/v2/tracks":
+                            print(f"    [{scenario}] GET {path_template} — {reason}, retrying (attempt {attempt}/{retry_empty_get_max})")
+                        elif verbose:
                             print(f"    [{scenario}] GET {path_template} — {reason}, retrying (attempt {attempt}/{retry_empty_get_max})")
                         entry = probe_endpoint(
                             client, base_url, ep, method, resolved, not_found_sig, scenario
                         )
+                        if _a90_zones_empty(entry):
+                            a90_zone_attempts += 1
+                            if a90_zone_attempts >= _A90_ZONE_RETRY_LIMIT:
+                                raise A90ZoneRetryExhausted(
+                                    f"GET /api/v2/tracks A90 currentZones still empty after "
+                                    f"{a90_zone_attempts} zone-specific retries"
+                                )
+                        else:
+                            a90_zone_attempts = 0
                         is_std = _should_retry_get(entry, post_succeeded=post_succeeded_for_ep)
                         is_incomplete = bool(get_retry_while_conds) and _check_get_retry_while(entry, get_retry_while_conds)
                         if not is_std and not is_incomplete:
-                            if verbose:
+                            if path_template == "/api/v2/tracks":
+                                raw = entry.get("_raw_resp", {})
+                                body = raw.get("body") or {}
+                                a90 = (body.get("data") or {}).get("A90") or {}
+                                zones = a90.get("currentZones") or []
+                                zone_str = zones[0] if zones else "(none)"
+                                print(f"    [{scenario}] GET {path_template} — A90 currentZones[0] = {zone_str!r} (OK, got data on attempt {attempt})")
+                            elif verbose:
                                 print(f"    [{scenario}] GET {path_template} — got data on attempt {attempt}")
                             break
 
