@@ -704,11 +704,15 @@ function runDiff() {
         '/api/v2/sensors/cameras/': ['__v', 'data.__v', 'data[].__v', 'id', 'data.id', 'data[].id'],
         '/api/v2/reports/dashboard': ['data[].operators'],
         '/api/v2/dronehunters': ['data[].calibration_progress'],
+        // detailedStatus must be an array, but its contents (warning strings) are not validated.
+        '/api/v2/sensors/radars': ['data[].gpsStatus.detailedStatus[]', 'data.gpsStatus.detailedStatus[]'],
       };
       // Fields where format differences are suppressed — type is validated but format is not.
       // Use for fields whose value varies across notifications/events (e.g. user IDs, emails, "0").
       const RESPONSE_FORMAT_SUPPRESSIONS = {
         '/api/v2/system/notifications': ['data[].user', 'data.user', 'data[].detail'],
+        // Type is validated; any string is accepted for these (values vary with GPS/time-sync state).
+        '/api/v2/sensors/radars': ['data[].gpsStatus.status', 'data.gpsStatus.status', 'data[].gpsStatus.globalTimeSync', 'data.gpsStatus.globalTimeSync'],
       };
       // Fields checked for presence (added/removed) only — type/format differences are ignored.
       const PRESENCE_ONLY_FIELDS = {

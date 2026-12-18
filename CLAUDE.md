@@ -144,13 +144,14 @@ To add a new suppression: add an entry to the appropriate constant. No prober re
 | `/api/v2/sensors/cameras/` | `__v`, `data.__v`, `data[].__v` | Mongoose version key; leaks when cache is warmed by `loadAll()` (no projection) vs `load(id)` (projects `__v: 0`) |
 | `/api/v2/reports/dashboard` | `data[].operators` (prefix — suppresses all child keys) | In-memory operator activity sampled at 15-min intervals; whether any record has a non-empty operators array depends on when probes run relative to those save windows |
 | `/api/v2/dronehunters` | `data[].calibration_progress` | Field only sometimes present; not a real API change |
+| `/api/v2/sensors/radars` | `gpsStatus.detailedStatus[]` (array contents) | Must be an array; warning strings vary with GPS state and are not validated |
 
 **Current format suppressions (`RESPONSE_FORMAT_SUPPRESSIONS`):**
 
 | Path pattern | Suppressed fields | Reason |
 |---|---|---|
 | `/api/v2/system/notifications` | `data[].user`, `data.user`, `data[].detail` | `user` holds a user ID, the literal `"0"`, or an email address depending on which notification is last in the array; `detail` is always a string but its format varies run-to-run — type is what matters |
-
+| `/api/v2/sensors/radars` | `gpsStatus.status`, `gpsStatus.globalTimeSync` | Any string is accepted; values vary with GPS/time-sync state |
 
 ## Format detectors
 
